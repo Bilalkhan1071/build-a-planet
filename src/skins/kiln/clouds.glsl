@@ -29,7 +29,7 @@ void main() {
   float x = near + fineStep * hash12(gl_FragCoord.xy);
   vec3 sum = vec3(0.0);
   float left = 1.0;
-  for (int i = 0; i < 48; i++) {
+  for (int i = 0; i < 84; i++) {
     if (i >= uCloudSteps || left < 0.03 || x > far) break;
     vec3 p = ro + rd * x;
     float r = length(p);

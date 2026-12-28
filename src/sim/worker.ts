@@ -16,19 +16,21 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 let paused = false;
 let last = 0;
 let strokeFromSea = false;
+let lakeFound = false;
 
 const send = (m: FromWorker, transfer: Transferable[] = []) => scope.postMessage(m, transfer);
 
+const tellHistory = (p: Planet) => { send({ type: 'history', canUndo: p.canUndo, canRedo: p.canRedo }); };
+
 function pack(p: Planet, tiles: ArrayLike<number>): TilePatch {
   const count = tiles.length * TILE_CELLS * 4;
-  const s = new Float32Array(count), t = new Float32Array(count);
-  for (let k = 0; k < tiles.length; k++) p.writeTile(tiles[k]!, s, t, k * TILE_CELLS * 4);
-  const surface = new Uint16Array(count), touch = new Uint16Array(count);
-  for (let i = 0; i < count; i++) { surface[i] = toHalf(s[i]!); touch[i] = toHalf(t[i]!); }
-  return { tiles: Uint16Array.from(tiles), surface, touch };
+  const s = new Float32Array(count), t = new Float32Array(count), m = new Float32Array(count);
+  for (let k = 0; k < tiles.length; k++) p.writeTile(tiles[k]!, s, t, m, k * TILE_CELLS * 4);
+  const half = (f: Float32Array) => { const out = new Uint16Array(count); for (let i = 0; i < count; i++) out[i] = toHalf(f[i]!); return out; };
+  return { tiles: Uint16Array.from(tiles), surface: half(s), touch: half(t), matter: half(m) };
 }
 
-const buffers = (p: TilePatch): Transferable[] => [p.tiles.buffer, p.surface.buffer, p.touch.buffer];
+const buffers = (p: TilePatch): Transferable[] => [p.tiles.buffer, p.surface.buffer, p.touch.buffer, p.matter.buffer];
 
 function tick(): void {
   timer = null;
@@ -58,14 +60,26 @@ scope.onmessage = ({ data: m }) => {
     send({ type: 'world', n: planet.grid.n, patch, millis: performance.now() - t0 }, buffers(patch));
     const data = buildDetailNoise(64);
     send({ type: 'noise', size: 64, data }, [data.buffer]);
+    void planet.grid.neighbors; // build now, while nobody is pressing
   } else if (m.type === 'dabs' && planet) {
     const at = m.dabs[0];
-    if (m.start && at) strokeFromSea = planet.heightNear(at.x, at.y, at.z) < -0.006;
-    for (const dab of m.dabs) planet.raise(dab);
+    if (m.tool) {
+      planet.begin(m.tool);
+      strokeFromSea = m.tool === 'raise' && !!at && planet.heightNear(at.x, at.y, at.z) < -0.006;
+    }
+    for (const dab of m.dabs) planet.apply(dab);
     if (strokeFromSea && at && planet.heightNear(at.x, at.y, at.z) > 0.003) {
       strokeFromSea = false;
-      send({ type: 'island' });
+      send({ type: 'found', what: 'island' });
     }
+    if (!lakeFound && planet.lakeSize > 90) { lakeFound = true; send({ type: 'found', what: 'lake' }); }
+    wake();
+  } else if (m.type === 'lift' && planet) {
+    planet.end();
+    tellHistory(planet);
+  } else if ((m.type === 'undo' || m.type === 'redo') && planet) {
+    planet[m.type]();
+    tellHistory(planet);
     wake();
   } else if (m.type === 'pause') {
     paused = m.paused;

@@ -12,7 +12,7 @@
 <link rel="stylesheet" href="/src/ui/style.css">
 </head>
 <body>
-<canvas id="stage" tabindex="0" role="application" aria-label="Clay planet. Arrow keys spin it, plus and minus zoom, hold Space to raise land in the middle."></canvas>
+<canvas id="stage" tabindex="0" role="application" aria-label="Clay planet. Arrow keys spin it, plus and minus zoom, hold Space to use your tool in the middle, Z undoes."></canvas>
 <h1 class="mark">Build-a-Planet</h1>
 <button id="sound" class="bell" type="button" aria-pressed="true">
   <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -25,8 +25,14 @@
   <span id="sound-label">Sound on</span>
 </button>
 <p id="hint" class="hint" role="status" aria-live="polite"></p>
-<div class="shelf" role="group" aria-label="Tools">
-  <div class="things" role="radiogroup" aria-label="Tool">
+<button id="sun" class="sun" type="button" aria-label="Sun. Drag it to move the light, or use the arrow keys." title="Drag the sun">
+  <svg viewBox="0 0 100 100" aria-hidden="true">
+    <g class="petals"><path class="petal-edge" d="M81.7 40.7C95.3 41.5 96.7 44.4 97.0 50.0S95.3 58.5 81.7 59.3C89.7 66.1 89.3 69.1 86.8 73.6S81.1 79.4 71.6 74.9C77.9 89.5 75.7 92.1 70.5 94.9S61.6 96.9 54.7 82.7C51.9 94.2 49.0 95.1 43.6 94.7S35.7 91.9 36.3 80.0C26.3 90.6 23.2 89.7 18.6 86.2S13.2 79.2 22.2 67.8C13.1 68.8 11.1 66.7 9.4 61.9S8.8 54.1 17.0 50.0C2.3 45.2 1.8 41.9 3.1 36.2S7.3 28.3 22.2 32.2C15.0 22.2 16.2 19.4 20.1 15.5S27.5 11.4 36.3 20.0C35.1 6.4 37.8 4.6 43.3 3.5S52.0 4.0 54.7 17.3C60.2 8.9 63.1 8.8 68.0 10.7S74.4 15.4 71.6 25.1C84.5 17.4 87.3 19.1 90.7 23.8S94.0 32.2 81.7 40.7Z" transform="translate(2 4)"/><path class="petal" d="M81.7 40.7C95.3 41.5 96.7 44.4 97.0 50.0S95.3 58.5 81.7 59.3C89.7 66.1 89.3 69.1 86.8 73.6S81.1 79.4 71.6 74.9C77.9 89.5 75.7 92.1 70.5 94.9S61.6 96.9 54.7 82.7C51.9 94.2 49.0 95.1 43.6 94.7S35.7 91.9 36.3 80.0C26.3 90.6 23.2 89.7 18.6 86.2S13.2 79.2 22.2 67.8C13.1 68.8 11.1 66.7 9.4 61.9S8.8 54.1 17.0 50.0C2.3 45.2 1.8 41.9 3.1 36.2S7.3 28.3 22.2 32.2C15.0 22.2 16.2 19.4 20.1 15.5S27.5 11.4 36.3 20.0C35.1 6.4 37.8 4.6 43.3 3.5S52.0 4.0 54.7 17.3C60.2 8.9 63.1 8.8 68.0 10.7S74.4 15.4 71.6 25.1C84.5 17.4 87.3 19.1 90.7 23.8S94.0 32.2 81.7 40.7Z"/></g>
+    <circle class="sun-face" cx="50" cy="50" r="28"/><path class="sun-coil" d="M50 50L51.5 50.5L51.5 51.2L51.3 51.9L50.7 52.6L49.8 53.0L48.7 53.1L47.5 52.7L46.4 52.0L45.6 50.8L45.3 49.2L45.4 47.6L46.2 46.0L47.6 44.6L49.4 43.8L51.6 43.6L53.7 44.1L55.7 45.4L57.2 47.4L58.0 49.9L58.0 52.6L57.0 55.3L55.1 57.6L52.5 59.2L49.4 59.8L46.1 59.4L43.0 57.9L40.5 55.4L38.9 52.1L38.5 48.3L39.3 44.5L41.4 41.1L44.6 38.5L48.6 37.0L53.0 36.9L57.3 38.3L61.0 41.0L63.6 44.9L64.9 49.6L64.5 54.6L62.6 59.2L59.1 63.1L54.5 65.7L49.1 66.7L43.6 65.8L38.6 63.2L34.7 58.9L32.2 53.6L31.7 47.6L33.1 41.6L36.5 36.3L41.5 32.4L47.6 30.2L54.3 30.2L60.6 32.3L66.1 36.5L69.9 42.3L71.7 49.1L71.2 56.3L68.3 63.0L63.3 68.6L56.6 72.2L49.1 73.5L41.4 72.3"/>
+  </svg>
+</button>
+<div class="tools" role="radiogroup" aria-label="Tools">
+  <div class="plank clayside">
     <button class="thing" type="button" role="radio" data-tool="raise" aria-checked="true" title="Add clay (1)">
       <svg viewBox="0 0 96 80" aria-hidden="true">
         <path class="lump" d="M9 78C4 64 8 52 18 45c2-15 14-27 30-28 15-1 27 7 31 20 9 6 13 26 7 41z"/>
@@ -34,9 +40,57 @@
         <path class="lump-light" d="M25 41c2-10 10-17 21-18"/>
         <g class="print"><path d="M45 62c-8-6-7-24 6-25 14 0 14 18 7 25"/><path d="M49 63c-7-7-4-20 3-20 8 0 8 13 3 20"/><path d="M52 62c-3-5-2-13 0-13s3 8 1 13"/><path d="M40 60c-8-11-4-29 11-29 17 0 20 19 12 30"/></g>
       </svg>
-      <span>Add clay</span>
+      <span>Add</span>
     </button>
-    <button class="thing" type="button" role="radio" data-tool="spin" aria-checked="false" title="Spin (2)">
+    <button class="thing" type="button" role="radio" data-tool="carve" aria-checked="false" title="Carve clay away (2)">
+      <svg viewBox="0 0 96 80" aria-hidden="true">
+        <path class="wire" d="M45 34C28 26 26 4 48 3s20 23 3 31"/>
+        <path class="iron" d="M42 33h12l1 9H41z"/>
+        <path class="wood" d="M40 42h16l4 32c0 3-3 5-12 5s-12-2-12-5z"/>
+        <path class="wood-light" d="M45 46l-2 27"/>
+      </svg>
+      <span>Carve</span>
+    </button>
+    <button class="thing" type="button" role="radio" data-tool="smooth" aria-checked="false" title="Smooth it over (3)">
+      <svg viewBox="0 0 96 80" aria-hidden="true">
+        <path class="sponge" d="M9 52c-3-14 9-23 22-22 8-9 28-9 36-1 13-2 23 8 21 21 3 14-6 27-20 27-12 3-32 3-42 1C12 79 6 66 9 52z"/>
+        <path class="sponge-shade" d="M8 58c14 11 60 12 80 0 1 11-7 19-20 19-12 3-32 3-42 1C14 79 8 70 8 58z"/>
+        <g class="holes"><ellipse cx="30" cy="44" rx="5" ry="4"/><ellipse cx="50" cy="36" rx="4" ry="3"/><ellipse cx="68" cy="45" rx="5.5" ry="4.5"/><ellipse cx="47" cy="53" rx="4" ry="3.4"/><ellipse cx="25" cy="60" rx="3" ry="2.6"/><ellipse cx="72" cy="61" rx="3.4" ry="2.8"/><ellipse cx="57" cy="66" rx="2.6" ry="2.2"/></g>
+      </svg>
+      <span>Smooth</span>
+    </button>
+  </div>
+  <div class="plank weatherside">
+    <button class="thing" type="button" role="radio" data-tool="water" aria-checked="false" title="Pour water (4)">
+      <svg viewBox="0 0 96 80" aria-hidden="true">
+        <path class="handle" d="M66 24c22-6 25 27 1 34"/>
+        <path class="lump" d="M24 8c4 5 5 9 4 14-14 9-17 32-7 48 2 6 6 9 11 9h28c5 0 9-3 11-9 9-15 7-38-6-48-2-5-1-9 2-14-12 5-28 5-43 0z"/>
+        <path class="cobalt" d="M24 8c4 5 5 9 4 14-8 5-12 14-13 24 5 6 9-2 14 2s4 11 10 8 5-9 11-8 5 7 11 4 7-7 12-5c0-10-3-19-8-25-2-5-1-9 2-14-12 5-28 5-43 0z"/>
+        <path class="shine" d="M27 32c-4 6-5 11-5 16"/>
+      </svg>
+      <span>Water</span>
+    </button>
+    <button class="thing" type="button" role="radio" data-tool="heat" aria-checked="false" title="Heat it up (5)">
+      <svg viewBox="0 0 96 80" aria-hidden="true">
+        <path class="flame" d="M46 2c3 12 17 17 17 32 0 10-7 16-15 16s-16-6-16-16c0-8 5-12 7-18 3 4 5 5 6 5 2-6 2-12 1-19z"/>
+        <path class="flame-core" d="M48 25c1 7 7 9 7 16 0 5-3 9-7 9s-8-4-8-9c0-6 6-8 8-16z"/>
+        <path class="iron" d="M35 48h26l-4 12H39z"/>
+        <path class="wood" d="M40 60h16l-2 17c0 2-12 2-12 0z"/>
+      </svg>
+      <span>Heat</span>
+    </button>
+    <button class="thing" type="button" role="radio" data-tool="cool" aria-checked="false" title="Cool it down (6)">
+      <svg viewBox="0 0 96 80" aria-hidden="true">
+        <path class="ice-side" d="M12 31l34 13v35L14 65z"/>
+        <path class="ice-front" d="M46 44l37-15-2 34-35 16z"/>
+        <path class="ice-top" d="M12 31l36-14 35 12-37 15z"/>
+        <path class="ice-crack" d="M22 41l8 9-5 9M66 37l-6 11 8 8-5 9M44 22l5 8-7 6"/>
+      </svg>
+      <span>Cool</span>
+    </button>
+  </div>
+  <div class="plank wheelside">
+    <button class="thing" type="button" role="radio" data-tool="spin" aria-checked="false" title="Spin the planet (7)">
       <svg viewBox="0 0 96 80" aria-hidden="true">
         <path class="iron" d="M42 44h12l3 24c10 1 17 4 18 10H21c1-6 8-9 18-10z"/>
         <ellipse class="iron-dark" cx="48" cy="41" rx="42" ry="11"/>
@@ -46,11 +100,17 @@
       <span>Spin</span>
     </button>
   </div>
+</div>
+<div class="fingers">
   <div class="sizes" role="radiogroup" aria-label="Finger size">
-    <button class="pit s" type="button" role="radio" data-size="0" aria-checked="false" aria-label="Pinky" title="Pinky"></button>
-    <button class="pit m" type="button" role="radio" data-size="1" aria-checked="true" aria-label="Thumb" title="Thumb"></button>
-    <button class="pit l" type="button" role="radio" data-size="2" aria-checked="false" aria-label="Fist" title="Fist"></button>
+    <button class="pit s" type="button" role="radio" data-size="0" aria-checked="false"><span>Pinky</span></button>
+    <button class="pit m" type="button" role="radio" data-size="1" aria-checked="true"><span>Thumb</span></button>
+    <button class="pit l" type="button" role="radio" data-size="2" aria-checked="false"><span>Fist</span></button>
   </div>
+</div>
+<div class="again" role="group" aria-label="Undo and redo">
+  <button id="undo" type="button" title="Undo (Z)" disabled><svg viewBox="0 0 64 56" aria-hidden="true"><path class="rope-back" d="M18 20c18-12 38-2 37 15-1 10-9 15-19 15"/><path class="rope" d="M18 20c18-12 38-2 37 15-1 10-9 15-19 15"/><path class="rope-light" d="M18 20c18-12 38-2 37 15-1 10-9 15-19 15"/><path class="rope-head" d="M6 25 23 8l3 21z"/></svg><span>Undo</span></button>
+  <button id="redo" type="button" title="Redo (Shift Z)" disabled><svg viewBox="0 0 64 56" aria-hidden="true"><path class="rope-back" d="M46 20C28 8 8 18 9 35c1 10 9 15 19 15"/><path class="rope" d="M46 20C28 8 8 18 9 35c1 10 9 15 19 15"/><path class="rope-light" d="M46 20C28 8 8 18 9 35c1 10 9 15 19 15"/><path class="rope-head" d="M58 25 41 8l-3 21z"/></svg><span>Redo</span></button>
 </div>
 <div id="sorry" class="sorry" hidden>
   <p class="sorry-big">The kiln won't light.</p>

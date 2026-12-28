@@ -3,6 +3,7 @@ export class Hints {
   private readonly el = document.getElementById('hint')!;
   private timer = 0;
   private next = 0;
+  private readonly told = new Set<string>();
   private pressed = false;
   private spun = false;
 
@@ -28,6 +29,24 @@ export class Hints {
     this.spun = true;
     if (this.pressed) this.el.classList.remove('on');
   }
+
+  /** The first time each tool is used, say what it is good for. */
+  didUse(tool: string): void {
+    if (tool === 'raise') { this.didPress(); return; }
+    this.pressed = true;
+    const line = {
+      carve: 'Scoop deep enough and the sea comes in.',
+      smooth: 'Mmm. Soft hills.',
+      water: 'Water runs downhill. Dig it a bowl.',
+      heat: 'Careful, it scorches.',
+      cool: 'Brrr. Even the sea can freeze.',
+    }[tool];
+    if (!line || this.told.has(tool)) return;
+    this.told.add(tool);
+    this.say(line, 4.5);
+  }
+
+  lake(): void { this.told.add('water'); this.pressed = true; this.say('A lake! Watch its shores turn green.', 5); }
 
   /** A discovery outranks the tips; the spin tip waits its turn. */
   island(): void {

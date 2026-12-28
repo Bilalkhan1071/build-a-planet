@@ -1,6 +1,6 @@
 // Drives the installed Chrome through the app and saves laptop and phone-sized pictures.
-// Usage: npm run dev (in one terminal), then npm run shots [laptop|phone]
-// The two sizes are independent, so they can run at the same time. Time frames separately.
+// Usage: npm run dev (in one terminal), then npm run shots [laptop|phone] [press|tools]
+// Sizes and scenes are independent, so they can run at the same time. Time frames separately.
 import { chromium } from 'playwright-core';
 import { mkdirSync } from 'node:fs';
 
@@ -21,6 +21,8 @@ for (const v of [
   await page.goto(url);
   await page.waitForSelector('body.ready', { timeout: 20000 });
   console.log(v.name, 'first planet ms', await page.evaluate(() => Math.round(window.performance.getEntriesByName('first-planet')[0].startTime)));
+  const scene = process.argv[3];
+  if (scene !== 'tools') {
   await wait(900); await page.screenshot({ path: `${out}/${v.name}-0-glaze.png` });
   await wait(2600); await page.screenshot({ path: `${out}/${v.name}-1-open.png` });
   await page.mouse.move(...v.press); await page.mouse.down(); await wait(1300);
@@ -28,7 +30,24 @@ for (const v of [
   await page.screenshot({ path: `${out}/${v.name}-2-press.png` });
   await page.mouse.up(); await wait(1500);
   await page.screenshot({ path: `${out}/${v.name}-3-after.png` });
-  await wait(6500); await page.screenshot({ path: `${out}/${v.name}-4-regrown.png` });
+  await wait(3500); await page.screenshot({ path: `${out}/${v.name}-4-regrown.png` });
+  }
+  if (scene !== 'press') {
+  if (scene) await wait(2500);
+  // One of everything, for looking at the tools together.
+  const [px, py] = v.press, s = v.name === 'phone' ? 0.55 : 1;
+  for (const [tool, dx, dy, ms] of [['carve', -150, 60, 900], ['water', -150, 60, 1500], ['heat', 90, 190, 1300], ['cool', -230, -140, 1500], ['smooth', 60, 60, 900]]) {
+    await page.click(`[data-tool=${tool}]`);
+    await page.mouse.move(px + dx * s, py + dy * s); await page.mouse.down(); await wait(ms);
+    if (tool === 'water' || tool === 'heat') await page.screenshot({ path: `${out}/${v.name}-5-${tool}.png` });
+    await page.mouse.up();
+  }
+  await wait(3500); await page.screenshot({ path: `${out}/${v.name}-6-tools.png` });
+  const box = await page.locator('#sun').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+  await page.mouse.move(v.width * 0.9, v.height * 0.2, { steps: 5 }); await page.mouse.up(); await wait(400);
+  await page.screenshot({ path: `${out}/${v.name}-7-sun.png` });
+  }
   console.log(v.name, await page.evaluate(() => window.planet ? { level: window.planet.level, frameMs: window.planet.frameMs.toFixed(1), gpu: (() => { const gl = window.planet.renderer.getContext(); gl.getExtension('WEBGL_debug_renderer_info'); return gl.getParameter(37446); })() } : 'no debug handle'));
   await ctx.close();
 }

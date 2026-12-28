@@ -21,7 +21,7 @@ async function open(options = {}, size = [1100, 760]) {
 const turn = (page) => page.evaluate(() => window.planet.planet.quaternion.toArray());
 const apart = (a, b) => 1 - Math.abs(a.reduce((s, v, i) => s + v * b[i], 0));
 const landUnder = (page, x, y) => page.evaluate(([px, py]) => { const d = window.planet.pick(px, py); return d ? { d: d.toArray(), h: window.planet.fields.heightAt(d) } : null; }, [x, y]);
-const heightOf = (page, d) => page.evaluate((v) => { const V = window.planet.skin.light.constructor; return window.planet.fields.heightAt(new V(...v)); }, d);
+const heightOf = (page, d) => page.evaluate((v) => { const V = window.planet.sun.constructor; return window.planet.fields.heightAt(new V(...v)); }, d);
 const find = (page, want) => page.evaluate((sea) => {
   const w = window.planet, cx = window.innerWidth * 0.55, cy = window.innerHeight / 2, r = w.screenRadius;
   for (let y = -0.6; y < 0.6; y += 0.05) for (let x = -0.6; x < 0.6; x += 0.05) {
@@ -67,7 +67,7 @@ await Promise.all([
     const before = await landUnder(page, ...mid);
     await page.keyboard.down(' '); await wait(900); await page.keyboard.up(' '); await wait(200);
     ok('space raises land', (await heightOf(page, before.d)) > before.h + 0.01);
-    await page.keyboard.press('2');
+    await page.keyboard.press('7');
     ok('number keys change tool', (await page.getAttribute('[data-tool=spin]', 'aria-checked')) === 'true');
     await page.keyboard.press('m');
     ok('m mutes', (await page.textContent('#sound-label')) === 'Sound off');
@@ -97,6 +97,27 @@ await Promise.all([
     ok('two fingers zoom', (await page.evaluate(() => window.planet.zoom)) > z0 * 1.2);
     ok('two fingers barely mark the clay', Math.abs((await heightOf(page, before.d)) - before.h) < 0.004);
     ok('page does not scroll sideways', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  })(),
+  (async () => { // the other tools, undo and the sun
+    const page = await open({ reducedMotion: 'reduce' });
+    const at = await find(page, 'land');
+    const hold = async (tool, ms) => { await page.click(`[data-tool=${tool}]`); await page.mouse.move(...at); await page.mouse.down(); await wait(ms); await page.mouse.up(); await wait(250); };
+    const start = await landUnder(page, ...at);
+    ok('undo starts empty', await page.isDisabled('#undo'));
+    await hold('carve', 500);
+    const carved = await heightOf(page, start.d);
+    ok('carving lowers land', carved < start.h - 0.005, `${start.h.toFixed(3)} -> ${carved.toFixed(3)}`);
+    await page.click('#undo'); await wait(1700);
+    ok('undo puts it back', Math.abs((await heightOf(page, start.d)) - start.h) < 0.001);
+    ok('redo is offered', !(await page.isDisabled('#redo')));
+    await page.keyboard.press('Shift+Z'); await wait(1700);
+    ok('redo carves again', (await heightOf(page, start.d)) < start.h - 0.005);
+    for (const t of ['smooth', 'water', 'heat', 'cool']) { await hold(t, 700); }
+    ok('every tool can be undone', await page.evaluate(async () => { let n = 0; const b = document.getElementById('undo'); while (!b.disabled && n < 20) { b.click(); n++; await new Promise((r) => setTimeout(r, 120)); } return n; }) === 5);
+    const l0 = await page.evaluate(() => window.planet.sun.toArray()), box = await page.locator('#sun').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(1000, 200, { steps: 6 }); await page.mouse.up();
+    const l1 = await page.evaluate(() => window.planet.sun.toArray());
+    ok('the sun can be dragged', l0[0] < 0 && l1[0] > 0.3);
   })(),
   (async () => { // phone on its side
     const page = await open({ reducedMotion: 'reduce', hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, [852, 393]);

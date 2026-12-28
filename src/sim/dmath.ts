@@ -13,6 +13,13 @@ export function dtan(x: number): number {
   return sin / cos;
 }
 
+/** atan(q) for |q| near 1 or less: Newton's method on dtan. */
+export function datan(q: number): number {
+  let x = q * 0.785;
+  for (let i = 0; i < 6; i++) { const t = dtan(x); x -= (t - q) / (1 + t * t); }
+  return x;
+}
+
 export function clamp(x: number, lo: number, hi: number): number {
   return x < lo ? lo : x > hi ? hi : x;
 }

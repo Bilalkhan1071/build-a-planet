@@ -1,12 +1,12 @@
-export type Tool = 'raise' | 'spin';
+import type { Tool } from './tools';
 
-/** Wires up the tool shelf. Arrow keys move within each group, like any radio group. */
+/** Wires up the tools and finger sizes. Arrow keys move within each group, like any radio group. */
 export class Shelf {
   tool: Tool = 'raise';
   size = 1;
 
   constructor(private readonly onChange: () => void) {
-    for (const group of document.querySelectorAll<HTMLElement>('.shelf [role=radiogroup]')) {
+    for (const group of document.querySelectorAll<HTMLElement>('[role=radiogroup]')) {
       const items = [...group.querySelectorAll<HTMLButtonElement>('[role=radio]')];
       for (const [i, item] of items.entries()) {
         item.addEventListener('click', () => { this.choose(item); });
@@ -23,8 +23,12 @@ export class Shelf {
   }
 
   pickTool(tool: Tool): void { this.tool = tool; this.sync(); this.onChange(); }
-  /** Choosing a finger size means you want to sculpt, so it picks the clay back up. */
-  pickSize(size: number): void { this.tool = 'raise'; this.size = Math.max(0, Math.min(2, size)); this.sync(); this.onChange(); }
+  /** Choosing a finger size means you want to sculpt, so it puts the wheel down. */
+  pickSize(size: number): void {
+    if (this.tool === 'spin') this.tool = 'raise';
+    this.size = Math.max(0, Math.min(2, size));
+    this.sync(); this.onChange();
+  }
 
   private choose(item: HTMLButtonElement): void {
     if (item.dataset.tool) this.pickTool(item.dataset.tool as Tool);
@@ -35,6 +39,6 @@ export class Shelf {
     const mark = (el: HTMLElement, on: boolean) => { el.setAttribute('aria-checked', String(on)); el.tabIndex = on ? 0 : -1; };
     document.querySelectorAll<HTMLElement>('[data-tool]').forEach((el) => { mark(el, el.dataset.tool === this.tool); });
     document.querySelectorAll<HTMLElement>('[data-size]').forEach((el) => { mark(el, Number(el.dataset.size) === this.size); });
-    document.querySelector<HTMLElement>('.sizes')!.dataset.off = String(this.tool !== 'raise');
+    document.querySelector<HTMLElement>('.fingers')!.dataset.off = String(this.tool === 'spin');
   }
 }

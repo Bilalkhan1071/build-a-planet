@@ -11,8 +11,10 @@ import type { TilePatch } from '../sim/protocol';
 export class Fields {
   readonly surface: THREE.CubeTexture;
   readonly touch: THREE.CubeTexture;
+  readonly matter: THREE.CubeTexture;
   private readonly surfaceData: Uint16Array[];
   private readonly touchData: Uint16Array[];
+  private readonly matterData: Uint16Array[];
   private pending: TilePatch[] = [];
   private uploaded = false;
 
@@ -20,8 +22,10 @@ export class Fields {
     const faces = () => Array.from({ length: 6 }, () => new Uint16Array(n * n * 4));
     this.surfaceData = faces();
     this.touchData = faces();
+    this.matterData = faces();
     this.surface = this.makeCube(this.surfaceData);
     this.touch = this.makeCube(this.touchData);
+    this.matter = this.makeCube(this.matterData);
   }
 
   private makeCube(faces: Uint16Array[]): THREE.CubeTexture {
@@ -53,6 +57,7 @@ export class Fields {
         const from = (k * TILE_CELLS + row * TILE) * 4, to = ((y + row) * this.n + x) * 4;
         this.surfaceData[face]!.set(patch.surface.subarray(from, from + TILE * 4), to);
         this.touchData[face]!.set(patch.touch.subarray(from, from + TILE * 4), to);
+        this.matterData[face]!.set(patch.matter.subarray(from, from + TILE * 4), to);
       }
     });
     if (this.uploaded) this.pending.push(patch);
@@ -63,16 +68,18 @@ export class Fields {
     if (!this.uploaded) {
       renderer.initTexture(this.surface);
       renderer.initTexture(this.touch);
+      renderer.initTexture(this.matter);
       this.uploaded = true;
       return;
     }
     if (!this.pending.length) return;
     this.send(renderer, this.surface, 'surface');
     this.send(renderer, this.touch, 'touch');
+    this.send(renderer, this.matter, 'matter');
     this.pending = [];
   }
 
-  private send(renderer: THREE.WebGLRenderer, texture: THREE.CubeTexture, layer: 'surface' | 'touch'): void {
+  private send(renderer: THREE.WebGLRenderer, texture: THREE.CubeTexture, layer: 'surface' | 'touch' | 'matter'): void {
     const gl = renderer.getContext() as WebGL2RenderingContext;
     const handle = (renderer.properties.get(texture) as { __webglTexture?: WebGLTexture }).__webglTexture;
     if (!handle) return;
@@ -97,6 +104,7 @@ export class Fields {
     this.uploaded = false;
     this.surface.needsUpdate = true;
     this.touch.needsUpdate = true;
+    this.matter.needsUpdate = true;
   }
 
   /** Terrain height under a unit direction, nearest cell. */

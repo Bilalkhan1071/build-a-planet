@@ -23,14 +23,15 @@ const BACKDROP_VERT = /* glsl */ `
 out vec2 vUv;
 void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }`;
 const CRUMB_VERT = /* glsl */ `
-in vec2 info;
+in float size;
+in vec4 paint;
 uniform float uPixels;
-out float vTone;
+out vec4 vPaint;
 void main() {
-  vTone = info.y;
+  vPaint = paint;
   vec4 p = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * p;
-  gl_PointSize = info.x * uPixels / -p.z;
+  gl_PointSize = size * uPixels / -p.z;
 }`;
 
 /** Quality steps down, never up, so the picture does not flicker between levels. */
@@ -59,11 +60,9 @@ export class World {
   private height = 1;
   private layout: Layout = { cx: 0.5, cy: 0.5, radius: 0.4 };
   private readonly scene = new THREE.Scene();
-  private readonly skin: Skin;
   private readonly u;
 
   constructor(canvas: HTMLCanvasElement, skin: Skin) {
-    this.skin = skin;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.autoClear = false;
     const blank = new THREE.Data3DTexture(new Uint8Array([128, 128, 128, 128]), 1, 1, 1);
@@ -71,8 +70,11 @@ export class World {
     this.u = {
       uSurface: { value: null as THREE.CubeTexture | null },
       uTouch: { value: null as THREE.CubeTexture | null },
+      uMatter: { value: null as THREE.CubeTexture | null },
       uNoise: { value: blank },
       uLight: { value: skin.light.clone() },
+      uRoomLight: { value: skin.light.clone() },
+      uBrushTint: { value: new THREE.Vector3(0.93, 0.9, 0.8) },
       uEye: { value: new THREE.Vector3() },
       uTime: { value: 0 }, uReveal: { value: 0 },
       uShadowSteps: { value: 11 }, uCloudSteps: { value: 36 },
@@ -109,6 +111,7 @@ export class World {
       this.fields.apply(m.patch);
       this.u.uSurface.value = this.fields.surface;
       this.u.uTouch.value = this.fields.touch;
+      this.u.uMatter.value = this.fields.matter;
     } else if (m.type === 'patch') this.fields?.apply(m.patch);
     else if (m.type === 'noise') {
       const t = new THREE.Data3DTexture(m.data, m.size, m.size, m.size);
@@ -122,7 +125,11 @@ export class World {
   set time(t: number) { this.u.uTime.value = t; }
   set reveal(r: number) { this.u.uReveal.value = r; }
 
-  setBrush(dir: THREE.Vector3 | null, radius: number, dt: number): void {
+  /** Direction towards the sun, in room space. */
+  get sun(): THREE.Vector3 { return this.u.uRoomLight.value; }
+
+  setBrush(dir: THREE.Vector3 | null, radius: number, tint: THREE.Vector3, dt: number): void {
+    this.u.uBrushTint.value.lerp(tint, Math.min(1, dt * 12));
     if (dir) this.u.uBrush.value.copy(dir);
     this.u.uBrushR.value += (radius - this.u.uBrushR.value) * Math.min(1, dt * 18);
     const on = this.u.uBrushOn;
@@ -156,7 +163,7 @@ export class World {
     this.u.uPixels.value = (this.height * this.renderer.getPixelRatio()) / Math.tan(half);
     const inv = this.planet.quaternion.clone().invert();
     this.u.uEye.value.copy(this.camera.position).applyQuaternion(inv);
-    this.u.uLight.value.copy(this.skin.light).applyQuaternion(inv);
+    this.u.uLight.value.copy(this.sun).applyQuaternion(inv);
   }
 
   private readonly caster = new THREE.Raycaster();

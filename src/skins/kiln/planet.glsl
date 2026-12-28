@@ -9,6 +9,7 @@ out vec4 outColor;
 uniform vec3 uBrush;      // where the finger points
 uniform float uBrushR;
 uniform float uBrushOn;
+uniform vec3 uBrushTint;
 
 const vec3 CLAY = vec3(0.485, 0.150, 0.075);
 const vec3 SAND = vec3(0.720, 0.390, 0.190);
@@ -56,6 +57,7 @@ void main() {
   vec3 L = uLight;
   vec4 s = surfaceAt(d);
   vec4 touch = touchAt(d);
+  vec4 matter = matterAt(d);
   float h = s.r;
 
   // Slope and curvature from four neighbors.
@@ -79,6 +81,8 @@ void main() {
   // On arrival, glaze pours from the top down.
   float pour = smoothstep(0.0, 0.10, uReveal * 2.5 - (1.0 - d.y) + (fine.a - 0.5) * 0.5 - 0.15);
   float sea = smoothstep(0.0009, -0.0009, h) * pour;
+  float lake = smoothstep(0.0003, 0.0016, matter.r) * pour;
+  sea = max(sea, lake);
   float ice = smoothstep(0.35, 0.62, s.b + (fine.a - 0.5) * 0.35) * pour;
   float wet = s.a;
 
@@ -105,6 +109,9 @@ void main() {
   clay = mix(clay, clay * vec3(0.72, 0.62, 0.58), smoothstep(0.05, 0.15, h) * 0.65);
   clay = mix(clay, WET * (0.9 + 0.5 * fine.a), wet * 0.86);
   clay *= 1.0 + printed * ridge * 0.20;
+  // Overfired ground goes dark and cindery.
+  float scorch = smoothstep(0.30, 0.75, matter.g);
+  clay = mix(clay, vec3(0.085, 0.045, 0.035) * (0.7 + 0.8 * fine.a), scorch * 0.72);
 
   // --- green glaze ---
   float coat = s.g * (0.86 + hollow * 300.0) + (fine.a - 0.5) * 0.42 * s.g;
@@ -118,7 +125,7 @@ void main() {
   vec3 nGlaze = bump(normalize(d - slope * 0.72), d, fine.rgb, 0.075);
 
   // --- cobalt sea ---
-  float depth = max(-h, 0.0);
+  float depth = max(max(-h, 0.0), matter.r * 1.5);
   vec3 q = d * 2.3 + vec3(uTime * 0.0045, uTime * -0.003, 0.0);
   vec4 swell = textureLod(uNoise, q, 0.0);
   vec4 swell2 = textureLod(uNoise, d * 5.3 - vec3(0.0, uTime * 0.006, uTime * 0.005), 0.0);
@@ -127,6 +134,7 @@ void main() {
   nSea = bump(nSea, d, swell2.rgb, 0.007);
   float pool = 1.0 - exp(-depth * 34.0);
   pool = clamp(pool + (swell.a - 0.5) * 0.22 * pool + (broad.a - 0.5) * 0.2 * pool, 0.0, 1.0);
+  pool = max(pool, lake * 0.20);
   vec3 seaCol = mix(vec3(0.36, 0.44, 0.33), vec3(0.075, 0.235, 0.270), smoothstep(0.0, 0.17, pool));
   seaCol = mix(seaCol, vec3(0.016, 0.066, 0.215), smoothstep(0.14, 0.56, pool));
   seaCol = mix(seaCol, vec3(0.007, 0.019, 0.085), smoothstep(0.58, 0.98, pool));
@@ -191,12 +199,16 @@ void main() {
   // Kiln heat: hairline cracks that only show on the dark side.
   float seam = min(abs(fine.a - 0.5 + (grit.a - 0.5) * 0.18), abs(textureLod(uNoise, d * 1.9 + 0.6, 0.0).a - 0.5) * 1.2);
   float hot = smoothstep(0.50, 0.66, textureLod(uNoise, d * 0.62 + 0.55, 0.0).a) * smoothstep(0.0, 0.004, h) * (1.0 - ice);
+  // Scorched ground cracks open anywhere, and glows by day as well.
+  float torch = smoothstep(0.05, 0.8, matter.b) * smoothstep(0.0, 0.003, h) * (1.0 - lake);
+  hot = max(hot, max(scorch * 0.9, torch) * smoothstep(0.0, 0.004, h) * (1.0 - lake));
   float line = smoothstep(0.020, 0.002, seam) * hot;
   float glowNear = smoothstep(0.10, 0.0, seam) * hot;
-  float night = smoothstep(0.10, -0.30, day);
+  float night = max(smoothstep(0.10, -0.30, day), max(torch, scorch * 0.35));
   float flicker = 0.85 + 0.15 * sin(uTime * 1.3 + broad.a * 30.0);
   lit *= 1.0 - line * 0.45;
   lit += (vec3(3.4, 0.80, 0.10) * line + vec3(0.42, 0.065, 0.008) * glowNear) * night * flicker * pour;
+  lit += vec3(0.95, 0.20, 0.025) * torch * torch * (0.35 + 0.65 * fine.a);
 
   // Thin breath of air around the rim.
   float rimAir = pow(1.0 - clamp(dot(d, V), 0.0, 1.0), 4.0) * smoothstep(0.05, 0.0, up);
@@ -208,7 +220,7 @@ void main() {
     float dist = distance(d, uBrush) / uBrushR + wob;
     float px = fwidth(dist);
     float ring = smoothstep(0.030 + px, 0.012, abs(dist - 0.86));
-    lit = mix(lit, vec3(0.93, 0.90, 0.80), ring * 0.90 * uBrushOn);
+    lit = mix(lit, uBrushTint, ring * 0.90 * uBrushOn);
     lit *= 1.0 + 0.16 * uBrushOn * smoothstep(0.86, 0.0, dist);
   }
 

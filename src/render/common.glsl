@@ -6,8 +6,10 @@ precision highp sampler3D;
 
 uniform samplerCube uSurface; // height, green, ice, wet
 uniform samplerCube uTouch;   // fingerprint u, v, strength, rain
+uniform samplerCube uMatter;  // water depth, warmth by hand, ember glow
 uniform sampler3D uNoise;     // rgb = slope, a = value
 uniform vec3 uLight;          // towards the light, planet space
+uniform vec3 uRoomLight;      // the same, in room space
 uniform vec3 uEye;            // camera, planet space
 uniform float uTime;
 uniform float uReveal;        // 0 = bare clay, 1 = fully glazed
@@ -22,6 +24,7 @@ vec3 warp(vec3 d) {
 }
 vec4 surfaceAt(vec3 d) { return textureLod(uSurface, warp(d), 0.0); }
 vec4 touchAt(vec3 d) { return textureLod(uTouch, warp(d), 0.0); }
+vec4 matterAt(vec3 d) { return textureLod(uMatter, warp(d), 0.0); }
 float hash12(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
@@ -36,5 +39,7 @@ float cloudCover(vec3 d) {
   vec3 q = vec3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
   float big = textureLod(uNoise, q * vec3(0.23, 0.36, 0.23) + vec3(0.13, uTime * 0.0009, 0.41), 0.0).a;
   float mid = textureLod(uNoise, q * vec3(0.62, 0.95, 0.62) + 0.37, 0.0).a;
-  return smoothstep(0.545, 0.72, big * 0.62 + mid * 0.38);
+  // A little more cloud round the middle, a little less at the poles.
+  float belt = 0.045 * (1.0 - smoothstep(0.15, 0.85, abs(d.y))) - 0.012;
+  return smoothstep(0.545, 0.72, big * 0.56 + mid * 0.44 + belt);
 }

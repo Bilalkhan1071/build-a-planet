@@ -1,4 +1,4 @@
-import { dtan } from './dmath';
+import { clamp, datan, dtan } from './dmath';
 
 /**
  * Cube-sphere grid: six square faces wrapped onto a ball.
@@ -67,6 +67,42 @@ export class Grid {
       }
       this.tileReach[tile] = reach;
     }
+  }
+
+  private links: Int32Array | null = null;
+
+  private indexOf(face: number, i: number, j: number): number {
+    const side = this.tilesPerSide;
+    const tile = face * side * side + Math.floor(j / TILE) * side + Math.floor(i / TILE);
+    return tile * TILE_CELLS + (j % TILE) * TILE + (i % TILE);
+  }
+
+  /** The cell containing a direction. */
+  cellAt(x: number, y: number, z: number): number {
+    const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+    let face: number, a: number, b: number, m: number;
+    if (ax >= ay && ax >= az) { m = ax; face = x > 0 ? 0 : 1; a = x > 0 ? -z : z; b = -y; }
+    else if (ay >= az) { m = ay; face = y > 0 ? 2 : 3; a = x; b = y > 0 ? z : -z; }
+    else { m = az; face = z > 0 ? 4 : 5; a = z > 0 ? x : -x; b = -y; }
+    const at = (v: number) => clamp(Math.floor((datan(v / m) / QUARTER_PI + 1) * 0.5 * this.n), 0, this.n - 1);
+    return this.indexOf(face, at(a), at(b));
+  }
+
+  /** Four neighbors per cell, correct across cube edges. Built on first use. */
+  get neighbors(): Int32Array {
+    if (this.links) return this.links;
+    const { n } = this, out = new Int32Array(this.cells * 4), d = [0, 0, 0];
+    const steps = [[-1, 0], [1, 0], [0, -1], [0, 1]] as const;
+    for (let face = 0; face < FACES; face++) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const c = this.indexOf(face, i, j) * 4;
+      steps.forEach(([di, dj], k) => {
+        const i2 = i + di, j2 = j + dj;
+        if (i2 >= 0 && j2 >= 0 && i2 < n && j2 < n) { out[c + k] = this.indexOf(face, i2, j2); return; }
+        faceToDir(face, (2 * (i2 + 0.5)) / n - 1, (2 * (j2 + 0.5)) / n - 1, d);
+        out[c + k] = this.cellAt(d[0]!, d[1]!, d[2]!);
+      });
+    }
+    return (this.links = out);
   }
 
   /** Face and the texel position of a tile's first cell. */

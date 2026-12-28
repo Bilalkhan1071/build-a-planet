@@ -42,12 +42,16 @@ export class Sound {
     this.squish = { gain, tone };
   }
 
-  /** speed: how fast the finger moves; height: how tall the clay is (0..1). */
-  knead(pressing: boolean, speed = 0, height = 0): void {
+  /** The sound of a tool at work. speed: how fast the finger moves; height: how tall the clay is (0..1). */
+  work(feel: { tone: number; edge: number; level: number; notes?: { pitch: number; rate: number } } | null, speed = 0, height = 0, dt = 0): void {
     if (!this.ctx || !this.squish) return;
-    const t = this.ctx.currentTime;
-    this.squish.gain.gain.setTargetAtTime(pressing ? 0.34 + Math.min(speed, 1) * 0.4 : 0, t, pressing ? 0.05 : 0.09);
-    if (pressing) this.squish.tone.frequency.setTargetAtTime(230 + height * 480 + speed * 380 + Math.sin(t * 11) * 60, t, 0.05);
+    const t = this.ctx.currentTime, { gain, tone } = this.squish;
+    const pace = Math.min(speed, 1);
+    gain.gain.setTargetAtTime(feel ? feel.level * (1 + pace * 1.1) : 0, t, feel ? 0.05 : 0.09);
+    if (!feel) return;
+    tone.Q.setTargetAtTime(feel.edge, t, 0.05);
+    tone.frequency.setTargetAtTime(feel.tone * (1 + height * 1.6 + pace * 1.2 + Math.sin(t * 11) * 0.2), t, 0.05);
+    if (feel.notes && Math.random() < feel.notes.rate * dt) this.ping(feel.notes.pitch * (0.7 + Math.random() * 0.9), 0.09, 0.05, 1.25);
   }
 
   private ping(freq: number, seconds: number, level: number, bend = 1, delay = 0): void {
@@ -63,6 +67,8 @@ export class Sound {
   }
 
   thump(): void { this.ping(125, 0.18, 0.4, 0.5); }
+  /** Clay springing back, or forward again. */
+  spring(back: boolean): void { this.ping(back ? 330 : 220, 0.16, 0.16, back ? 0.6 : 1.7); }
   tap(): void { this.ping(1720, 0.12, 0.07); this.ping(2890, 0.07, 0.04); }
   /** A struck bowl. The partials are uneven, as in real ceramic. */
   bowl(): void { [392, 1034, 1890].forEach((f, i) => this.ping(f, 2.4 / (i + 1), 0.16 / (i + 1))); this.ping(587, 2.2, 0.12, 1, 0.14); }

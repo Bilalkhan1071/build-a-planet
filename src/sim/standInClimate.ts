@@ -6,8 +6,9 @@ import { clamp, smoothstep } from './dmath';
  * rain comes from fixed latitude bands plus noise. Mountains do not yet cast
  * rain shadows, so nothing in the interface may claim that they do.
  */
-export function warmthAt(y: number, height: number): number {
-  return clamp(1 - 1.02 * y * y - Math.max(height, 0) * 4.2, 0, 1);
+/** `touched` is heat added or removed by hand. */
+export function warmthAt(y: number, height: number, touched: number): number {
+  return clamp(1 - 1.02 * y * y - Math.max(height, 0) * 4.2, 0, 1) + touched;
 }
 
 export function rainAt(y: number, noise: number): number {
@@ -19,7 +20,8 @@ export function rainAt(y: number, noise: number): number {
 
 export function greenTarget(height: number, warmth: number, rain: number): number {
   if (height <= 0.0015) return 0;
-  return smoothstep(0.24, 0.62, rain) * smoothstep(0.17, 0.38, warmth);
+  // Too cold and nothing grows; too hot and it scorches.
+  return smoothstep(0.24, 0.62, rain) * smoothstep(0.17, 0.38, warmth) * (1 - smoothstep(1.12, 1.45, warmth));
 }
 
 export function iceTarget(warmth: number, roughness: number): number {

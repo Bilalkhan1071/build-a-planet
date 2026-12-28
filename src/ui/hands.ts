@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { World } from '../render/world';
-import type { Tool } from './shelf';
+import type { Tool } from './tools';
 
 interface Finger { x: number; y: number }
 
@@ -19,6 +19,7 @@ export class Hands {
   readonly spin = new THREE.Vector3();
   onSpin: () => void = () => undefined;
   onTouch: () => void = () => undefined;
+  private level: THREE.Quaternion | null = null;
   private readonly fingers = new Map<number, Finger>();
   private grabbed: THREE.Vector3 | null = null;
   private lastMove = 0;
@@ -51,6 +52,9 @@ export class Hands {
   get keyPress(): Finger | null { return this.keys.has(' ') ? this.center() : null; }
   get keysActive(): boolean { return this.keys.size > 0; }
 
+  /** Glide back to an upright, normal-sized view. */
+  settle(upright: THREE.Quaternion): void { this.level = upright.clone(); this.spin.set(0, 0, 0); this.targetZoom = 1; }
+
   private zoomBy(f: number): void { this.targetZoom = Math.min(3, Math.max(0.6, this.targetZoom * f)); }
 
   private middle(): Finger {
@@ -63,6 +67,7 @@ export class Hands {
   }
 
   private startSpin(): void {
+    this.level = null;
     const m = this.middle();
     this.press = null;
     this.spinning = true;
@@ -78,7 +83,7 @@ export class Hands {
     this.el.setPointerCapture(e.pointerId);
     const at = { x: e.clientX, y: e.clientY };
     this.fingers.set(e.pointerId, at);
-    const sculpt = this.fingers.size === 1 && this.tool === 'raise' && e.button === 0 && !e.shiftKey && this.world.pick(at.x, at.y);
+    const sculpt = this.fingers.size === 1 && this.tool !== 'spin' && e.button === 0 && !e.shiftKey && this.world.pick(at.x, at.y);
     if (sculpt) { this.press = at; this.hover = null; } else this.startSpin();
   };
 
@@ -114,7 +119,12 @@ export class Hands {
   update(dt: number): void {
     const k = (key: string) => (this.keys.has(key) ? 1 : 0);
     const kx = k('ArrowDown') - k('ArrowUp'), ky = k('ArrowRight') - k('ArrowLeft');
-    if (kx || ky) { this.spin.lerp(new THREE.Vector3(kx, ky, 0).multiplyScalar(1.3), Math.min(1, dt * 8)); this.onSpin(); }
+    if (this.level) {
+      this.world.planet.quaternion.slerp(this.level, 1 - Math.exp(-dt * 5));
+      if (this.world.planet.quaternion.angleTo(this.level) < 0.01) this.level = null;
+    }
+    if (kx || ky) {
+      this.level = null; this.spin.lerp(new THREE.Vector3(kx, ky, 0).multiplyScalar(1.3), Math.min(1, dt * 8)); this.onSpin(); }
     if (!this.spinning) {
       const speed = this.spin.length();
       if (speed > 1e-4) {
