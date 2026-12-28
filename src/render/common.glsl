@@ -1,0 +1,40 @@
+// Shared by every skin. All positions are in the planet's own space, where the
+// ball has radius 1, so the simulation data never has to be rotated.
+precision highp float;
+precision highp samplerCube;
+precision highp sampler3D;
+
+uniform samplerCube uSurface; // height, green, ice, wet
+uniform samplerCube uTouch;   // fingerprint u, v, strength, rain
+uniform sampler3D uNoise;     // rgb = slope, a = value
+uniform vec3 uLight;          // towards the light, planet space
+uniform vec3 uEye;            // camera, planet space
+uniform float uTime;
+uniform float uReveal;        // 0 = bare clay, 1 = fully glazed
+uniform int uShadowSteps;
+uniform int uCloudSteps;
+
+// The grid spaces cells by equal angle; a cube map spaces them by tangent.
+// atan() converts between the two.
+vec3 warp(vec3 d) {
+  vec3 a = abs(d);
+  return atan(d / max(a.x, max(a.y, a.z))) * 1.2732395;
+}
+vec4 surfaceAt(vec3 d) { return textureLod(uSurface, warp(d), 0.0); }
+vec4 touchAt(vec3 d) { return textureLod(uTouch, warp(d), 0.0); }
+float hash12(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+// How much of the sky above direction d is cloud. The ground uses the same
+// function for its shadows, so clouds and shadows always agree.
+float cloudCover(vec3 d) {
+  float a = uTime * 0.012;
+  float c = cos(a), s = sin(a);
+  vec3 q = vec3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
+  float big = textureLod(uNoise, q * vec3(0.23, 0.36, 0.23) + vec3(0.13, uTime * 0.0009, 0.41), 0.0).a;
+  float mid = textureLod(uNoise, q * vec3(0.62, 0.95, 0.62) + 0.37, 0.0).a;
+  return smoothstep(0.545, 0.72, big * 0.62 + mid * 0.38);
+}

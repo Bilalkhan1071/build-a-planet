@@ -1,0 +1,33 @@
+{
+  "name": "build-a-planet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sculpt a tiny living clay planet in your browser.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "shots": "node scripts/shots.mjs",
+    "check": "node scripts/check.mjs",
+    "perf": "node scripts/perf.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/three": "^0.188.0",
+    "eslint": "^10.17.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "~6.0",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,32 @@
+@font-face { font-family: 'Darumadrop One'; src: url('/fonts/darumadrop-one.woff2') format('woff2'); font-display: swap; }
+@font-face { font-family: 'Zen Maru Gothic'; font-weight: 500; src: url('/fonts/zen-maru-500.woff2') format('woff2'); font-display: swap; }
+@font-face { font-family: 'Zen Maru Gothic'; font-weight: 700; src: url('/fonts/zen-maru-700.woff2') format('woff2'); font-display: swap; }
+
+/* One block per skin. Component styles only ever use these names. */
+:root, [data-skin='kiln'] {
+  --wall: #aebbb4;
+  --ink: #2a2320;
+  --clay: #b9694a;
+  --clay-dark: #7d3d28;
+  --clay-light: #dc9672;
+  --cobalt: #1f3f8f;
+  --celadon: #7fb39a;
+  --ember: #ff7a2e;
+  --slip: #f3efe2;
+
+  --display: 'Darumadrop One', 'Trebuchet MS', sans-serif;
+  --body: 'Zen Maru Gothic', 'Trebuchet MS', sans-serif;
+  --size-label: 1rem;
+  --size-mark: 1.5rem;
+  --size-hint: 2.4rem;
+
+  --gap-1: 0.375rem;
+  --gap-2: 0.75rem;
+  --gap-3: 1.25rem;
+  --gap-4: 2rem;
+
+  /* Clay is heavy: it lifts slowly, overshoots a touch, and lands. */
+  --lift: 420ms cubic-bezier(0.3, 1.7, 0.45, 1);
+  --press: 110ms ease-out;
+  --fade: 600ms ease;
+}

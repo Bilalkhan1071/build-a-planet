@@ -1,0 +1,108 @@
+// Behavior checks in a real browser, against the dev server. Usage: npm run check
+import { chromium } from 'playwright-core';
+import { mkdirSync } from 'node:fs';
+
+const url = process.env.URL_BASE ?? 'http://localhost:5173/';
+mkdirSync('shots', { recursive: true });
+const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const ok = (name, pass, detail = '') => { if (!pass) failed++; console.log(pass ? 'ok  ' : 'FAIL', name, detail); };
+
+async function open(options = {}, size = [1100, 760]) {
+  const ctx = await browser.newContext({ viewport: { width: size[0], height: size[1] }, ...options });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => ok('no page errors', false, e.message));
+  await page.goto(url);
+  await page.waitForSelector('body.ready', { timeout: 20000 });
+  await wait(400);
+  return page;
+}
+const turn = (page) => page.evaluate(() => window.planet.planet.quaternion.toArray());
+const apart = (a, b) => 1 - Math.abs(a.reduce((s, v, i) => s + v * b[i], 0));
+const landUnder = (page, x, y) => page.evaluate(([px, py]) => { const d = window.planet.pick(px, py); return d ? { d: d.toArray(), h: window.planet.fields.heightAt(d) } : null; }, [x, y]);
+const heightOf = (page, d) => page.evaluate((v) => { const V = window.planet.skin.light.constructor; return window.planet.fields.heightAt(new V(...v)); }, d);
+const find = (page, want) => page.evaluate((sea) => {
+  const w = window.planet, cx = window.innerWidth * 0.55, cy = window.innerHeight / 2, r = w.screenRadius;
+  for (let y = -0.6; y < 0.6; y += 0.05) for (let x = -0.6; x < 0.6; x += 0.05) {
+    const at = [cx + x * r, cy + y * r], d = w.pick(...at);
+    if (!d) continue;
+    const f = w.fields, V = d.constructor;
+    const near = [[0, 0], [0.08, 0], [-0.08, 0], [0, 0.08], [0, -0.08]].map(([a, b]) => f.heightAt(new V(d.x + a, d.y + b, d.z).normalize()));
+    if (sea ? near.every((h) => h < -0.02) : near.every((h) => h > 0.004)) return at;
+  }
+  return null;
+}, want === 'sea');
+
+await Promise.all([
+  (async () => { // mouse
+    const page = await open({ reducedMotion: 'reduce' });
+    const at = await find(page, 'land');
+    const before = await landUnder(page, ...at), q0 = await turn(page);
+    await page.mouse.move(...at); await page.mouse.down(); await wait(900); await page.mouse.up(); await wait(200);
+    const after = await heightOf(page, before.d);
+    ok('pressing raises land', after > before.h + 0.01, `${before.h.toFixed(3)} -> ${after.toFixed(3)}`);
+    ok('sculpting does not spin', apart(q0, await turn(page)) < 1e-6);
+    await page.mouse.move(60, 380); await page.mouse.down(); await page.mouse.move(160, 420, { steps: 8 }); await page.mouse.up();
+    const q1 = await turn(page); await wait(250); const q2 = await turn(page);
+    ok('dragging the wall spins', apart(q0, q1) > 1e-4);
+    ok('spin keeps going after release', apart(q1, q2) > 1e-6);
+    ok('spinning does not sculpt', Math.abs((await heightOf(page, before.d)) - after) < 0.006);
+  })(),
+  (async () => { // island
+    const page = await open({ reducedMotion: 'reduce' });
+    const at = await find(page, 'sea');
+    ok('found open sea', !!at);
+    await page.mouse.move(...at); await page.mouse.down(); await wait(3200); await page.mouse.up();
+    ok('raising the sea bed makes an island', (await page.textContent('#hint')).includes('island'));
+    await page.screenshot({ path: 'shots/check-island.png' });
+  })(),
+  (async () => { // keyboard
+    const page = await open({ reducedMotion: 'reduce' });
+    const q0 = await turn(page);
+    await page.focus('#stage');
+    await page.keyboard.down('ArrowRight'); await wait(300); await page.keyboard.up('ArrowRight'); await wait(2500);
+    ok('arrow keys spin', apart(q0, await turn(page)) > 1e-4);
+    const size = page.viewportSize(), mid = [size.width * 0.5 + 60, size.height / 2];
+    const before = await landUnder(page, ...mid);
+    await page.keyboard.down(' '); await wait(900); await page.keyboard.up(' '); await wait(200);
+    ok('space raises land', (await heightOf(page, before.d)) > before.h + 0.01);
+    await page.keyboard.press('2');
+    ok('number keys change tool', (await page.getAttribute('[data-tool=spin]', 'aria-checked')) === 'true');
+    await page.keyboard.press('m');
+    ok('m mutes', (await page.textContent('#sound-label')) === 'Sound off');
+    await page.focus('[data-size="1"]'); await page.keyboard.press('ArrowRight');
+    ok('arrows move inside a control group', (await page.getAttribute('[data-size="2"]', 'aria-checked')) === 'true');
+    await page.screenshot({ path: 'shots/check-focus.png' });
+  })(),
+  (async () => { // lost graphics
+    const page = await open({ reducedMotion: 'reduce' });
+    const red = () => page.evaluate(() => { const w = window.planet, gl = w.renderer.getContext(); w.render(0); const p = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth * 0.55, gl.drawingBufferHeight / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); return [...p]; });
+    const a = await red();
+    await page.evaluate(() => { window.lose = window.planet.renderer.getContext().getExtension('WEBGL_lose_context'); window.lose.loseContext(); });
+    await wait(400); await page.evaluate(() => { window.lose.restoreContext(); }); await wait(900);
+    const b = await red();
+    ok('picture returns after losing the graphics context', a.every((v, i) => Math.abs(v - b[i]) < 40) && b[0] + b[1] + b[2] > 20, `${a} / ${b}`);
+    await page.screenshot({ path: 'shots/check-restored.png' });
+  })(),
+  (async () => { // touch
+    const page = await open({ reducedMotion: 'reduce', hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, [393, 852]);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+    const q0 = await turn(page), z0 = await page.evaluate(() => window.planet.zoom), before = await landUnder(page, 196, 400);
+    await touch('touchStart', [[150, 400]]); await touch('touchStart', [[150, 400], [240, 400]]);
+    for (let i = 1; i <= 10; i++) { await touch('touchMove', [[150 - i * 4, 400 + i * 5], [240 + i * 4, 400 + i * 5]]); await wait(16); }
+    await touch('touchEnd', []); await wait(500);
+    ok('two fingers spin', apart(q0, await turn(page)) > 1e-4);
+    ok('two fingers zoom', (await page.evaluate(() => window.planet.zoom)) > z0 * 1.2);
+    ok('two fingers barely mark the clay', Math.abs((await heightOf(page, before.d)) - before.h) < 0.004);
+    ok('page does not scroll sideways', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  })(),
+  (async () => { // phone on its side
+    const page = await open({ reducedMotion: 'reduce', hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, [852, 393]);
+    await wait(600); await page.screenshot({ path: 'shots/check-landscape.png' });
+  })(),
+]);
+await browser.close();
+console.log(failed ? `${failed} failed` : 'all passed');
+process.exit(failed ? 1 : 0);
