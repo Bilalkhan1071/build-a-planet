@@ -4,6 +4,7 @@ export interface Water {
   grid: Grid;
   height: Float32Array;
   water: Float32Array;
+  sea: number;
   /** Called before a cell's water changes. */
   touch: (cell: number) => void;
   seen: Uint32Array;
@@ -60,7 +61,7 @@ export function addWater(w: Water, start: number, volume: number): number {
 
   for (let hop = 0; hop < 48 && left > 1e-7; hop++) {
     for (;;) { // downhill
-      if (height[at]! < 0) return biggest;
+      if (height[at]! < w.sea) return biggest;
       let best = at, low = level(at) - FLAT;
       for (let k = 0; k < 4; k++) { const c = nb[at * 4 + k]!, l = level(c); if (l < low) { best = c; low = l; } }
       if (best === at) break;
@@ -72,7 +73,7 @@ export function addWater(w: Water, start: number, volume: number): number {
     let top = level(at), spill = -1;
     while (edge.size) {
       const [c, l] = edge.pop();
-      if (l < top - FLAT || height[c]! < 0) { spill = c; break; }
+      if (l < top - FLAT || height[c]! < w.sea) { spill = c; break; }
       if (l > top) {
         const need = (l - top) * pool.length;
         if (need >= left) { top += left / pool.length; left = 0; break; }

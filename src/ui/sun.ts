@@ -36,6 +36,9 @@ export class Sun {
     this.place();
   }
 
+  /** A stronger sun is a bigger sun. */
+  set strength(s: number) { this.el.style.setProperty('--strength', String(0.62 + 0.38 * s + Math.max(0, s - 1) * 0.5)); }
+
   place(): void {
     const b = this.ball(), pad = 34;
     const x = b.x + Math.cos(this.angle) * this.reach * b.r, y = b.y - Math.sin(this.angle) * this.reach * b.r;

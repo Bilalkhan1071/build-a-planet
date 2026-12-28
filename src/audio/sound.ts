@@ -3,6 +3,7 @@ export class Sound {
   on = true;
   private ctx: AudioContext | null = null;
   private out: GainNode | null = null;
+  private fire: GainNode | null = null;
   private squish: { gain: GainNode; tone: BiquadFilterNode } | null = null;
 
   /** Call from a user gesture. */
@@ -40,6 +41,12 @@ export class Sound {
     src.connect(tone).connect(gain).connect(this.out);
     src.start();
     this.squish = { gain, tone };
+    // Wildfire: the same noise, low and rumbling.
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass'; low.frequency.value = 260;
+    this.fire = ctx.createGain();
+    this.fire.gain.value = 0;
+    src.connect(low).connect(this.fire).connect(this.out);
   }
 
   /** The sound of a tool at work. speed: how fast the finger moves; height: how tall the clay is (0..1). */
@@ -67,6 +74,13 @@ export class Sound {
   }
 
   thump(): void { this.ping(125, 0.18, 0.4, 0.5); }
+  /** 0 = no fire, 1 = a huge one. */
+  blaze(size: number, dt: number): void {
+    if (!this.ctx || !this.fire) return;
+    this.fire.gain.setTargetAtTime(size * 0.6, this.ctx.currentTime, 0.2);
+    if (Math.random() < size * 24 * dt) this.ping(300 + Math.random() * 900, 0.03, 0.05, 0.5);
+  }
+
   /** Clay springing back, or forward again. */
   spring(back: boolean): void { this.ping(back ? 330 : 220, 0.16, 0.16, back ? 0.6 : 1.7); }
   tap(): void { this.ping(1720, 0.12, 0.07); this.ping(2890, 0.07, 0.04); }

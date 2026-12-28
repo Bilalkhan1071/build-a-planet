@@ -58,6 +58,8 @@ void main() {
   vec4 s = surfaceAt(d);
   vec4 touch = touchAt(d);
   vec4 matter = matterAt(d);
+  vec4 air = airAt(d);
+  float rainHere = air.g;
   float h = s.r;
 
   // Slope and curvature from four neighbors.
@@ -102,13 +104,14 @@ void main() {
   vec3 across = normalize(cross(uBrush, d) + 1e-3);
   nClay = normalize(nClay + (t * cos(loop * 46.0 + 0.6) + across * 0.1) * printed * 0.24);
 
-  float dryness = smoothstep(0.55, 0.10, touch.a);
+  float dryness = smoothstep(0.52, 0.12, rainHere);
   vec3 clay = mix(CLAY, SAND, dryness * 0.75 + (broad.a - 0.5) * 0.5);
   clay *= 0.88 + 0.25 * grit.a;
   clay = mix(clay, vec3(0.10, 0.045, 0.03), smoothstep(0.73, 0.79, grit.a) * 0.6);
   clay = mix(clay, clay * vec3(0.72, 0.62, 0.58), smoothstep(0.05, 0.15, h) * 0.65);
   clay = mix(clay, WET * (0.9 + 0.5 * fine.a), wet * 0.86);
   clay *= 1.0 + printed * ridge * 0.20;
+  clay = mix(clay, vec3(0.040, 0.034, 0.032) * (0.6 + 0.9 * grit.a), touch.a * 0.9); // ash
   // Overfired ground goes dark and cindery.
   float scorch = smoothstep(0.30, 0.75, matter.g);
   clay = mix(clay, vec3(0.085, 0.045, 0.035) * (0.7 + 0.8 * fine.a), scorch * 0.72);
@@ -121,7 +124,7 @@ void main() {
   vec3 celadon = vec3(0.190, 0.345, 0.200);
   vec3 copper = vec3(0.026, 0.120, 0.072);
   vec3 glaze = mix(thin, celadon, smoothstep(0.20, 0.58, coat));
-  glaze = mix(glaze, copper, smoothstep(0.62, 1.12, coat + (touch.a - 0.5) * 0.55));
+  glaze = mix(glaze, copper, smoothstep(0.62, 1.12, coat + (rainHere - 0.5) * 0.85));
   vec3 nGlaze = bump(normalize(d - slope * 0.72), d, fine.rgb, 0.075);
 
   // --- cobalt sea ---
@@ -188,7 +191,7 @@ void main() {
   vec3 fillDir = normalize(vec3(0.0, 1.0, 0.0) - L * 0.3);
   vec3 ambient = mix(vec3(0.13, 0.090, 0.070), vec3(0.235, 0.285, 0.285), dot(N, fillDir) * 0.5 + 0.5) * ao;
   ambient *= mix(0.42, 1.0, smoothstep(-0.55, 0.35, day));
-  vec3 lit = col * (KEY * diffuse + ambient);
+  vec3 lit = col * (KEY * mix(0.45, 1.0, uSun) * diffuse + ambient);
 
   float cosV = clamp(dot(N, V), 0.0, 1.0);
   float fresnel = 0.045 + 0.72 * pow(1.0 - cosV, 5.0);
@@ -210,9 +213,26 @@ void main() {
   lit += (vec3(3.4, 0.80, 0.10) * line + vec3(0.42, 0.065, 0.008) * glowNear) * night * flicker * pour;
   lit += vec3(0.95, 0.20, 0.025) * torch * torch * (0.35 + 0.65 * fine.a);
 
+  // Wildfire: a ragged, flickering front.
+  float lick = textureLod(uNoise, d * 7.0 + vec3(0.0, uTime * 0.55, uTime * 0.3), 0.0).a;
+  float flame = smoothstep(0.12, 0.75, matter.a * (0.55 + 0.95 * lick));
+  lit = mix(lit, mix(vec3(1.5, 0.22, 0.015), vec3(3.4, 1.75, 0.35), smoothstep(0.45, 1.0, flame * lick * 1.7)), flame);
+  lit += vec3(0.75, 0.16, 0.02) * matter.a * 0.45;
+
   // Thin breath of air around the rim.
   float rimAir = pow(1.0 - clamp(dot(d, V), 0.0, 1.0), 4.0) * smoothstep(0.05, 0.0, up);
   lit = mix(lit, vec3(0.60, 0.72, 0.68) * (0.18 + 1.0 * smoothstep(-0.3, 0.6, day)), rimAir * 0.42);
+
+  // Data views pour over the planet from the top, like a new glaze.
+  if (uViewA > 0 || uViewB > 0) {
+    float turned = smoothstep(0.0, 0.05, uViewMix * 2.45 - (1.0 - d.y) + (fine.a - 0.5) * 0.35 - 0.2);
+    vec3 relief = normalize(d - slope * 0.75 * smoothstep(-0.002, 0.002, h));
+    vec3 lamp = normalize(V + normalize(cross(V, vec3(0.2, 1.0, 0.1))) * 0.5 + vec3(0.0, 0.55, 0.0));
+    float plate = 0.50 + 0.52 * clamp(dot(relief, lamp), 0.0, 1.0);
+    vec3 a = uViewA > 0 ? dataColor(uViewA, d, h, matter.r, air, matter.g) * plate : lit;
+    vec3 b2 = uViewB > 0 ? dataColor(uViewB, d, h, matter.r, air, matter.g) * plate : lit;
+    lit = mix(a, b2, turned);
+  }
 
   // Brush preview: a hand-drawn slip line around where the clay will rise.
   if (uBrushOn > 0.001) {

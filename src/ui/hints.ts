@@ -46,6 +46,10 @@ export class Hints {
     this.say(line, 4.5);
   }
 
+  blaze(): void { this.say('It\u2019s spreading! Water puts it out.', 5); }
+  burntOut(): void { this.say('Burnt out. Ash makes good soil.', 5); }
+  iceAge(): void { this.say('Brrr. You started an ice age.', 5); }
+
   lake(): void { this.told.add('water'); this.pressed = true; this.say('A lake! Watch its shores turn green.', 5); }
 
   /** A discovery outranks the tips; the spin tip waits its turn. */

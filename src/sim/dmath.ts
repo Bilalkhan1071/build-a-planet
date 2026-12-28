@@ -32,3 +32,23 @@ export function smoothstep(a: number, b: number, x: number): number {
 export function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
+
+const PI = 3.141592653589793;
+
+/** sin(x) for any x, by folding into [-PI/2, PI/2] and using its Taylor series. */
+export function dsin(x: number): number {
+  x -= Math.floor(x / (2 * PI) + 0.5) * 2 * PI;
+  if (x > HALF_PI) x = PI - x;
+  else if (x < -HALF_PI) x = -PI - x;
+  const q = x * x;
+  return x * (1 - (q / 6) * (1 - (q / 20) * (1 - (q / 42) * (1 - (q / 72) * (1 - (q / 110) * (1 - (q / 156) * (1 - q / 210)))))));
+}
+
+export function dcos(x: number): number { return dsin(x + HALF_PI); }
+
+/** asin(y) for y in [-1, 1]. */
+export function dasin(y: number): number {
+  const c = Math.sqrt(Math.max(0, 1 - y * y)), a = Math.abs(y);
+  const r = a <= c ? datan(a / c) : HALF_PI - datan(c / a);
+  return y < 0 ? -r : r;
+}

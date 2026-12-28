@@ -3,6 +3,70 @@ import { TILE, TILE_CELLS } from '../sim/grid';
 import { fromHalf } from '../sim/half';
 import type { TilePatch } from '../sim/protocol';
 
+function makeCube(faces: Uint16Array[], n: number): THREE.CubeTexture {
+  const images = faces.map((f) => {
+    const t = new THREE.DataTexture(f, n, n, THREE.RGBAFormat, THREE.HalfFloatType);
+    t.needsUpdate = true;
+    return t;
+  });
+  // three.js accepts raw data faces here, though its types only mention images.
+  const cube = new THREE.CubeTexture(images as unknown as HTMLImageElement[]);
+  cube.format = THREE.RGBAFormat;
+  cube.type = THREE.HalfFloatType;
+  cube.magFilter = THREE.LinearFilter;
+  cube.minFilter = THREE.LinearFilter;
+  cube.generateMipmaps = false;
+  cube.needsUpdate = true;
+  return cube;
+}
+
+/** Face, column and row for a direction, matching the simulation grid. */
+function texel(d: THREE.Vector3, n: number): [face: number, at: number] {
+  const ax = Math.abs(d.x), ay = Math.abs(d.y), az = Math.abs(d.z);
+  let face: number, a: number, b: number, m: number;
+  if (ax >= ay && ax >= az) { m = ax; face = d.x > 0 ? 0 : 1; a = d.x > 0 ? -d.z : d.z; b = -d.y; }
+  else if (ay >= az) { m = ay; face = d.y > 0 ? 2 : 3; a = d.x; b = d.y > 0 ? d.z : -d.z; }
+  else { m = az; face = d.z > 0 ? 4 : 5; a = d.z > 0 ? d.x : -d.x; b = -d.y; }
+  const cell = (v: number) => Math.min(n - 1, Math.max(0, Math.floor(((Math.atan(v / m) * 4) / Math.PI * 0.5 + 0.5) * n)));
+  return [face, cell(b) * n + cell(a)];
+}
+
+/** Coarse weather maps. Small enough to send whole. */
+export class WeatherMap {
+  readonly air: THREE.CubeTexture;
+  readonly wind: THREE.CubeTexture;
+  private readonly airData: Uint16Array[];
+  private readonly windData: Uint16Array[];
+
+  constructor(readonly n: number) {
+    const faces = () => Array.from({ length: 6 }, () => new Uint16Array(n * n * 4));
+    this.air = makeCube((this.airData = faces()), n);
+    this.wind = makeCube((this.windData = faces()), n);
+  }
+
+  set(air: Uint16Array, wind: Uint16Array): void {
+    const size = this.n * this.n * 4;
+    for (let f = 0; f < 6; f++) {
+      this.airData[f]!.set(air.subarray(f * size, (f + 1) * size));
+      this.windData[f]!.set(wind.subarray(f * size, (f + 1) * size));
+    }
+    this.refill();
+  }
+
+  copyFrom(o: WeatherMap): void {
+    o.airData.forEach((f, i) => { this.airData[i]!.set(f); });
+    o.windData.forEach((f, i) => { this.windData[i]!.set(f); });
+    this.refill();
+  }
+
+  refill(): void { this.air.needsUpdate = true; this.wind.needsUpdate = true; }
+
+  at(d: THREE.Vector3): { temp: number; rain: number; wind: THREE.Vector3 } {
+    const [f, i] = texel(d, this.n), a = this.airData[f]!, w = this.windData[f]!, o = i * 4;
+    return { temp: fromHalf(a[o]!), rain: fromHalf(a[o + 1]!), wind: new THREE.Vector3(fromHalf(w[o]!), fromHalf(w[o + 1]!), fromHalf(w[o + 2]!)) };
+  }
+}
+
 /**
  * The simulation's fields as GPU cube maps. After the first upload, only tiles
  * that changed are sent. The CPU copy is kept complete so a lost graphics
@@ -28,22 +92,7 @@ export class Fields {
     this.matter = this.makeCube(this.matterData);
   }
 
-  private makeCube(faces: Uint16Array[]): THREE.CubeTexture {
-    const images = faces.map((f) => {
-      const t = new THREE.DataTexture(f, this.n, this.n, THREE.RGBAFormat, THREE.HalfFloatType);
-      t.needsUpdate = true;
-      return t;
-    });
-    // three.js accepts raw data faces here, though its types only mention images.
-    const cube = new THREE.CubeTexture(images as unknown as HTMLImageElement[]);
-    cube.format = THREE.RGBAFormat;
-    cube.type = THREE.HalfFloatType;
-    cube.magFilter = THREE.LinearFilter;
-    cube.minFilter = THREE.LinearFilter;
-    cube.generateMipmaps = false;
-    cube.needsUpdate = true;
-    return cube;
-  }
+  private makeCube(faces: Uint16Array[]): THREE.CubeTexture { return makeCube(faces, this.n); }
 
   private origin(tile: number): [face: number, x: number, y: number] {
     const side = this.n / TILE, local = tile % (side * side);
@@ -107,14 +156,17 @@ export class Fields {
     this.matter.needsUpdate = true;
   }
 
-  /** Terrain height under a unit direction, nearest cell. */
-  heightAt(d: THREE.Vector3): number {
-    const ax = Math.abs(d.x), ay = Math.abs(d.y), az = Math.abs(d.z);
-    let face: number, a: number, b: number, m: number;
-    if (ax >= ay && ax >= az) { m = ax; face = d.x > 0 ? 0 : 1; a = d.x > 0 ? -d.z : d.z; b = -d.y; }
-    else if (ay >= az) { m = ay; face = d.y > 0 ? 2 : 3; a = d.x; b = d.y > 0 ? d.z : -d.z; }
-    else { m = az; face = d.z > 0 ? 4 : 5; a = d.z > 0 ? d.x : -d.x; b = -d.y; }
-    const cell = (v: number) => Math.min(this.n - 1, Math.max(0, Math.floor(((Math.atan(v / m) * 4) / Math.PI * 0.5 + 0.5) * this.n)));
-    return fromHalf(this.surfaceData[face]![(cell(b) * this.n + cell(a)) * 4]!);
+  /** Remember another planet's fields as they are now. Sent to the GPU only when looked at. */
+  copyFrom(o: Fields): void {
+    for (const layer of ['surfaceData', 'touchData', 'matterData'] as const) o[layer].forEach((f, i) => { this[layer][i]!.set(f); });
+    this.refill();
+  }
+
+  /** Clay height under a unit direction, measured from the ball, not the sea. */
+  heightAt(d: THREE.Vector3): number { const [f, i] = texel(d, this.n); return fromHalf(this.surfaceData[f]![i * 4]!); }
+  /** Water depth and warmth by hand. */
+  matterAt(d: THREE.Vector3): { water: number; warm: number } {
+    const [f, i] = texel(d, this.n);
+    return { water: fromHalf(this.matterData[f]![i * 4]!), warm: fromHalf(this.matterData[f]![i * 4 + 1]!) };
   }
 }

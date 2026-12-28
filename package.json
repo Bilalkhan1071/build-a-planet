@@ -10,12 +10,13 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:check": "vite build --mode check --outDir dist-check --logLevel warn",
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",
-    "shots": "node scripts/shots.mjs",
-    "check": "node scripts/check.mjs",
-    "perf": "node scripts/perf.mjs"
+    "shots": "npm run build:check && node scripts/shots.mjs",
+    "check": "npm run build:check && node scripts/check.mjs",
+    "perf": "npm run build:check && node scripts/perf.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

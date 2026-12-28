@@ -1,10 +1,8 @@
-// Measures real rendering cost. Run it alone: npm run perf (needs npm run dev).
-import { chromium } from 'playwright-core';
-const url = process.env.URL_BASE ?? 'http://localhost:5173/';
-const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Measures real rendering cost. Run it alone: npm run perf .
+import { context, launch, url, wait } from './browser.mjs';
+const browser = await launch();
 for (const v of [{ name: 'laptop 1440x900 @2x', width: 1440, height: 900, scale: 2 }, { name: 'phone-sized 393x852 @3x', width: 393, height: 852, scale: 3 }]) {
-  const page = await (await browser.newContext({ viewport: { width: v.width, height: v.height }, deviceScaleFactor: v.scale })).newPage();
+  const page = await (await context(browser, { viewport: { width: v.width, height: v.height }, deviceScaleFactor: v.scale })).newPage();
   await page.goto(url); await page.waitForSelector('body.ready'); await wait(3500);
   await page.mouse.move(v.width * 0.55, v.height * 0.45); await page.mouse.down();
   const frames = await page.evaluate(() => new Promise((done) => {

@@ -4,8 +4,10 @@ import { World, type Layout } from './render/world';
 import type { Dab, Tool as SimTool } from './sim/planet';
 import type { FromWorker, ToWorker } from './sim/protocol';
 import { kiln } from './skins/kiln';
+import { Dials } from './ui/dials';
 import { Hands } from './ui/hands';
 import { Hints } from './ui/hints';
+import { VIEWS, describe, showLegend } from './ui/looks';
 import { Shelf } from './ui/shelf';
 import { Sun } from './ui/sun';
 import { FEEL, TOOLS } from './ui/tools';
@@ -34,8 +36,8 @@ function start(): void {
   // Laptop and phone get their own composition.
   const layout = (): Layout => {
     const w = innerWidth, h = innerHeight, aspect = w / h;
-    return aspect >= 1 ? { cx: 0.5 + Math.min(0.06, 60 / w), cy: 0.5, radius: Math.min(0.435, aspect * 0.3) }
-      : { cx: 0.5, cy: 0.455, radius: Math.min(0.33, aspect * 0.46) };
+    return aspect >= 1 ? { cx: 0.5, cy: 0.5, radius: Math.min(0.435, aspect * 0.275) }
+      : { cx: 0.5, cy: 0.46, radius: Math.min(0.33, aspect * 0.46) };
   };
   const center = () => { const l = layout(); return { x: l.cx * innerWidth, y: l.cy * innerHeight }; };
   const resize = () => { world.resize(innerWidth, innerHeight, layout()); };
@@ -56,7 +58,7 @@ function start(): void {
   const undoButton = document.getElementById('undo') as HTMLButtonElement, redoButton = document.getElementById('redo') as HTMLButtonElement;
   const step = (type: 'undo' | 'redo') => {
     if ((type === 'undo' ? undoButton : redoButton).disabled) return;
-    tell({ type }); sound.wake(); sound.spring(type === 'undo');
+    snapshot(); tell({ type }); sound.wake(); sound.spring(type === 'undo');
   };
   undoButton.addEventListener('click', () => { step('undo'); });
   redoButton.addEventListener('click', () => { step('redo'); });
@@ -78,18 +80,81 @@ function start(): void {
     if (e.key === '[') shelf.pickSize(shelf.size - 1);
     if (e.key === ']') shelf.pickSize(shelf.size + 1);
     if (e.key === 'm') toggleSound();
+    if (e.key === 'v') shelf.pickView(VIEWS[(VIEWS.indexOf(shelf.view) + 1) % VIEWS.length]!);
+    if (e.key === 'b' && !e.repeat) compare(true);
   });
+
+  // --- views, dials, before and after ---
+  shelf.onView = () => { world.setView(VIEWS.indexOf(shelf.view), calm.matches); showLegend(shelf.view); sound.wake(); sound.tap(); };
+  showLegend('planet');
+
+  const dials = new Dials();
+  const takeDials = () => { world.sea = dials.values.sea; world.sun01 = dials.values.sun; sun.strength = dials.values.sun; };
+  dials.onTurn = (globals, start) => {
+    if (start) snapshot();
+    tell({ type: 'dials', globals, start });
+    takeDials();
+    if (dialHeld === 'tilt') hands.settle(tipped(globals.tilt));
+  };
+  dials.onDone = () => { tell({ type: 'lift' }); };
+  let dialHeld: string | null = null;
+  const tipped = (deg: number) => new THREE.Quaternion().setFromEuler(new THREE.Euler(0.24, 0, -THREE.MathUtils.degToRad(deg)));
+  dials.onHold = (name) => {
+    if (name && !dialHeld) { sound.wake(); sound.tap(); }
+    dialHeld = name;
+    world.showSpindle(name === 'tilt');
+  };
+  const dialPanel = document.getElementById('dials')!, worldButton = document.getElementById('world')!;
+  worldButton.addEventListener('click', () => {
+    const open = dialPanel.classList.toggle('open');
+    worldButton.setAttribute('aria-expanded', String(open));
+    document.body.classList.toggle('dials-open', open);
+    sound.wake(); sound.tap();
+  });
+
+  const beforeButton = document.getElementById('before') as HTMLButtonElement;
+  const snapshot = () => { world.compare(false); world.remember(); beforeButton.disabled = !world.canCompare; };
+  const compare = (on: boolean) => {
+    if (beforeButton.disabled) return;
+    world.compare(on);
+    beforeButton.classList.toggle('held', on);
+  };
+  beforeButton.addEventListener('pointerdown', (e) => { beforeButton.setPointerCapture(e.pointerId); compare(true); });
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) beforeButton.addEventListener(t, () => { compare(false); });
+  beforeButton.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); compare(true); } });
+  addEventListener('keyup', (e) => { if (e.key === 'b' || e.key === ' ' || e.key === 'Enter') compare(false); });
+
+  // "New" asks once, because it cannot be undone.
+  const fresh = document.getElementById('fresh')!;
+  let sure = 0;
+  const calmDown = () => { clearTimeout(sure); sure = 0; fresh.classList.remove('sure'); fresh.querySelector('span')!.textContent = 'New'; };
+  fresh.addEventListener('click', () => {
+    if (!sure) {
+      fresh.classList.add('sure');
+      fresh.querySelector('span')!.textContent = 'Sure?';
+      sure = window.setTimeout(calmDown, 3000);
+      return;
+    }
+    calmDown();
+    world.forget(); beforeButton.disabled = true;
+    tell({ type: 'create', seed: 1 + Math.floor(Math.random() * 999999) });
+    pouring = true;
+    sound.bowl();
+  });
+  let pouring = false, fireSize = 0;
 
   let born = 0;
   worker.onmessage = ({ data: m }: MessageEvent<FromWorker>) => {
     world.receive(m);
+    if (m.type === 'world' && pouring) { pouring = false; born = performance.now(); }
+    if (m.type === 'fire') fireSize = m.size;
     if (m.type === 'noise') {
       born = performance.now();
       document.body.classList.add('ready');
       performance.mark('first-planet');
       setTimeout(() => { hints.welcome(); }, calm.matches ? 300 : 2300);
-    } else if (m.type === 'found') { hints[m.what](); sound.bowl(); }
-    else if (m.type === 'history') { undoButton.disabled = !m.canUndo; redoButton.disabled = !m.canRedo; }
+    } else if (m.type === 'found') { hints[m.what](); if (m.what !== 'blaze') sound.bowl(); }
+    else if (m.type === 'history') { undoButton.disabled = !m.canUndo; redoButton.disabled = !m.canRedo; if (!dialHeld) { dials.set(m.globals); takeDials(); } }
   };
   worker.onerror = () => { sorry('Something cracked in the kiln. Reloading the page should fix it.'); };
   tell({ type: 'create', seed });
@@ -110,7 +175,7 @@ function start(): void {
     const first = !last;
     const from = last ?? at.clone();
     const moved = from.distanceTo(at);
-    if (first) { using = shelf.tool === 'spin' ? 'raise' : shelf.tool; if (using === 'raise' || using === 'carve') sound.thump(); sincePrint = 1; owed = DAB_SECONDS; pressedFor = 0; }
+    if (first) { snapshot(); using = shelf.tool === 'spin' ? 'raise' : shelf.tool; if (using === 'raise' || using === 'carve') sound.thump(); sincePrint = 1; owed = DAB_SECONDS; pressedFor = 0; }
     if (moved > 0.002) along.copy(at).sub(from);
     along.projectOnPlane(at);
     if (along.lengthSq() < 1e-9) along.set(0.3, 1, 0.2).projectOnPlane(at);
@@ -129,7 +194,7 @@ function start(): void {
     if (count > 0) { tell(first ? { type: 'dabs', dabs, tool: using } : { type: 'dabs', dabs }); last = at.clone(); }
     if (first) last = at.clone();
 
-    const h = Math.max(world.fields?.heightAt(at) ?? 0, 0);
+    const h = Math.max((world.fields?.heightAt(at) ?? 0) - world.sea, 0);
     const feel = FEEL[using];
     sound.work(feel, (moved / Math.max(dt, 0.008)) * 0.5, h / 0.21, dt);
     if (feel.spray && !calm.matches) {
@@ -143,6 +208,7 @@ function start(): void {
   };
 
   // --- loop ---
+  const readout = document.getElementById('readout')!;
   const tints = Object.fromEntries(Object.entries(FEEL).map(([k, f]) => [k, new THREE.Vector3(...f.tint)])) as Record<SimTool, THREE.Vector3>;
   const timer = new THREE.Timer();
   timer.connect(document);
@@ -168,7 +234,7 @@ function start(): void {
     const busy = hands.press ?? (hands.tool === 'spin' ? null : hands.keyPress);
     idle = busy || hands.spinning || hands.keysActive || hands.hover && world.pick(hands.hover.x, hands.hover.y) && hands.tool !== 'spin' ? 0 : idle + dt;
     // Left alone, the wheel turns slowly. It waits while you work.
-    const want = calm.matches || idle < 1.6 ? 0 : 0.075;
+    const want = calm.matches || idle < 1.6 ? 0 : 0.075 * (0.4 + 0.6 * dials.values.spin);
     drift += (want - drift) * Math.min(1, dt * 1.6);
     world.planet.rotateY(drift * dt);
 
@@ -177,10 +243,18 @@ function start(): void {
     const show = at ?? (hands.hover && hands.tool !== 'spin' && !hands.spinning ? world.pick(hands.hover.x, hands.hover.y) : null);
     world.setBrush(show, FINGERS[shelf.size]! / Math.sqrt(world.zoom), tints[shelf.tool === 'spin' ? 'raise' : shelf.tool], dt);
     canvas.dataset.hold = hands.spinning ? 'spinning' : show ? 'raise' : 'spin';
+    const look = show ?? (hands.hover && shelf.view !== 'planet' ? world.pick(hands.hover.x, hands.hover.y) : null), spot = look && shelf.view !== 'planet' ? world.weatherAt(look) : null;
+    const pointer = busy ?? hands.hover;
+    readout.hidden = !spot || !pointer || hands.spinning;
+    if (spot && pointer && look) {
+      readout.textContent = describe(shelf.view, spot, look);
+      readout.style.transform = `translate(${Math.min(pointer.x + 18, innerWidth - 190)}px, ${pointer.y - 46}px)`;
+    }
+    sound.blaze(Math.min(1, fireSize / 900), dt);
     world.render(dt);
   });
 
-  if (import.meta.env.DEV) Object.assign(window, { planet: world });
+  if (import.meta.env.DEV || import.meta.env.MODE === 'check') Object.assign(window, { planet: world, fireSize: () => fireSize });
 }
 
 const probe = document.createElement('canvas').getContext('webgl2');

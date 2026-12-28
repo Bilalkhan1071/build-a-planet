@@ -1,8 +1,10 @@
 import { clamp, mix, smoothstep } from './dmath';
-import { FACES, Grid, TILE_CELLS } from './grid';
+import { FACES, Grid, TILE, TILE_CELLS } from './grid';
 import { addWater, type Water } from './water';
 import { createNoise, fbm, ridged, type Noise3 } from './noise';
-import { greenTarget, iceTarget, rainAt, warmthAt } from './standInClimate';
+import { Climate, DEFAULTS, type Globals } from './climate';
+import { Fire } from './fire';
+import { greenTarget, iceTarget, tempAt } from './life';
 
 export const GRID_N = 256;
 export const MAX_HEIGHT = 0.21;
@@ -21,20 +23,20 @@ export interface Dab {
 }
 
 /** Everything done between putting a finger down and lifting it. The unit of undo. */
-export interface Stroke { tool: Tool; dabs: Dab[] }
+export interface Stroke { tool: Tool | 'dials'; dabs: Dab[]; globals?: Globals }
 
-interface Memory { stroke: Stroke; tiles: Map<number, Float32Array> }
+interface Memory { stroke: Stroke; tiles: Map<number, Float32Array>; globals: Globals | null }
 const UNDO_LIMIT = 80;
 
 /**
  * Authoritative planet state. Heights are in planet radii, with sea level at 0.
- * The truth is `height`, `water`, `damp` and `warm`, changed only by strokes.
+ * The truth is `height`, `water`, `damp`, `warm` and the dials, changed only by
+ * strokes. Climate is worked out from the truth.
  * The rest is cosmetic: it eases towards the truth and never feeds back into it.
  */
 export class Planet {
   readonly grid: Grid;
   readonly height: Float32Array;
-  readonly rain: Float32Array;
   readonly rough: Float32Array;
   readonly green: Float32Array;
   readonly ice: Float32Array;
@@ -52,6 +54,19 @@ export class Planet {
   readonly print: Float32Array;
   /** Tiles still settling. */
   readonly active: Uint8Array;
+  readonly climate = new Climate();
+  readonly fire: Fire;
+  globals: Globals = { ...DEFAULTS };
+  /** For each cell: its climate cell, two climate neighbors, and how much each counts. */
+  private readonly blendAt: Int32Array;
+  private readonly blend: Float32Array;
+  private solving: Generator<undefined, void> | null = null;
+  private stale = true;
+  private readonly knownTemp: Float32Array;
+  private readonly knownRain: Float32Array;
+  private clock = 0;
+  private readonly since: Float64Array;
+  private cursor = 0;
   /** Set when a pour first makes a proper lake. */
   lakeSize = 0;
   private readonly noise: Noise3;
@@ -65,12 +80,24 @@ export class Planet {
   constructor(readonly seed: number, n = GRID_N) {
     const g = (this.grid = new Grid(n));
     const make = () => new Float32Array(g.cells);
-    this.height = make(); this.rain = make(); this.rough = make(); this.green = make(); this.ice = make();
+    this.height = make(); this.rough = make(); this.green = make(); this.ice = make();
     this.water = make(); this.damp = make(); this.warm = make(); this.glow = make();
     this.bulge = make(); this.wet = make(); this.printU = make(); this.printV = make(); this.print = make();
     this.active = new Uint8Array(g.tiles);
     this.noise = createNoise(seed);
-    this.basin = { grid: g, height: this.height, water: this.water, touch: (cell) => { this.remember(Math.floor(cell / TILE_CELLS)); }, seen: new Uint32Array(g.cells), stamp: 0 };
+    this.basin = { grid: g, height: this.height, water: this.water, sea: 0, touch: (cell) => { this.remember(Math.floor(cell / TILE_CELLS)); }, seen: new Uint32Array(g.cells), stamp: 0 };
+    this.since = new Float64Array(g.tiles);
+    this.blendAt = new Int32Array(g.cells * 3);
+    this.blend = new Float32Array(g.cells * 2);
+    this.linkClimate();
+    this.knownTemp = new Float32Array(this.climate.temp.length);
+    this.knownRain = new Float32Array(this.climate.rain.length);
+    this.fire = new Fire({
+      grid: g, green: this.green,
+      rainAt: (c) => this.rainOf(c),
+      windAt: (c, out) => { const w = this.climate.wind, o = this.blendAt[c * 3]! * 3; out[0] = w[o]!; out[1] = w[o + 1]!; out[2] = w[o + 2]!; },
+      touch: (c) => { this.wake(Math.floor(c / TILE_CELLS)); },
+    });
     this.generate();
   }
 
@@ -95,21 +122,94 @@ export class Planet {
       }
       this.height[i] = h;
       this.rough[i] = fbm(noise, x * 7 + 60, y * 7, z * 7, 3);
-      this.rain[i] = rainAt(y, fbm(noise, x * 2.1 + 80, y * 2.1, z * 2.1, 4));
-      this.green[i] = this.targetGreen(i);
-      this.ice[i] = this.targetIce(i);
+    }
+    this.solveClimate();
+    for (let i = 0; i < grid.cells; i++) { this.green[i] = this.targetGreen(i); this.ice[i] = this.targetIce(i); }
+    this.active.fill(0);
+  }
+
+  private linkClimate(): void {
+    const { grid, climate } = this, ratio = grid.n / climate.grid.n, nb = climate.grid.neighbors;
+    for (let tile = 0; tile < grid.tiles; tile++) {
+      const { tx, ty } = grid.tileOrigin(tile);
+      for (let k = 0; k < TILE_CELLS; k++) {
+        const i = tile * TILE_CELLS + k;
+        const fx = ((tx + (k % TILE)) % ratio + 0.5) / ratio - 0.5, fy = ((ty + Math.floor(k / TILE)) % ratio + 0.5) / ratio - 0.5;
+        const c = climate.grid.cellAt(grid.dir[i * 3]!, grid.dir[i * 3 + 1]!, grid.dir[i * 3 + 2]!);
+        this.blendAt[i * 3] = c;
+        this.blendAt[i * 3 + 1] = nb[c * 4 + (fx < 0 ? 0 : 1)]!;
+        this.blendAt[i * 3 + 2] = nb[c * 4 + (fy < 0 ? 2 : 3)]!;
+        this.blend[i * 2] = Math.abs(fx); this.blend[i * 2 + 1] = Math.abs(fy);
+      }
     }
   }
 
-  private targetGreen(i: number): number {
-    if (this.water[i]! > 0) return 0;
-    const h = this.height[i]!;
-    return greenTarget(h, warmthAt(this.grid.dir[i * 3 + 1]!, h, this.warm[i]!) + this.rough[i]! * 0.2, this.rain[i]! + this.damp[i]!);
+  climateCell(i: number): number { return this.blendAt[i * 3]!; }
+
+  private fromClimate(f: Float32Array, i: number): number {
+    const a = this.blend[i * 2]!, b = this.blend[i * 2 + 1]!;
+    return f[this.blendAt[i * 3]!]! * (1 - a - b) + f[this.blendAt[i * 3 + 1]!]! * a + f[this.blendAt[i * 3 + 2]!]! * b;
   }
 
-  private targetIce(i: number): number {
-    return iceTarget(warmthAt(this.grid.dir[i * 3 + 1]!, this.height[i]!, this.warm[i]!), this.rough[i]!);
+  /** Height above today's sea. */
+  above(i: number): number { return this.height[i]! - this.globals.sea; }
+  tempOf(i: number): number { return tempAt(this.fromClimate(this.climate.temp, i), this.above(i) + this.water[i]!, this.warm[i]!); }
+  rainOf(i: number): number { return clamp(this.fromClimate(this.climate.rain, i) + this.damp[i]!, 0, 1); }
+
+  private gatherClimate(): void {
+    const { climate, grid } = this, per = grid.cells / climate.grid.cells;
+    climate.height.fill(0); climate.open.fill(0); climate.warm.fill(0);
+    for (let i = 0; i < grid.cells; i++) {
+      const c = this.blendAt[i * 3]!, h = this.above(i);
+      climate.height[c]! += h / per;
+      climate.warm[c]! += this.warm[i]! / per;
+      if (h < 0 || this.water[i]! > 0) climate.open[c]! += 1 / per;
+    }
   }
+
+  get climatePending(): boolean { return this.stale || this.solving !== null; }
+
+  /** Work on the climate until `enough` says stop. Returns true when a new climate is ready. */
+  thinkClimate(enough: () => boolean): boolean {
+    if (!this.solving) {
+      if (!this.stale) return false;
+      this.stale = false;
+      this.gatherClimate();
+      this.solving = this.climate.solve({ ...this.globals });
+    }
+    while (!enough()) {
+      if (!this.solving.next().done) continue;
+      this.solving = null;
+      this.wakeChanged();
+      return true;
+    }
+    return false;
+  }
+
+  solveClimate(): void { do this.thinkClimate(() => false); while (this.climatePending); }
+
+  /** Only land whose climate really changed needs to settle again. */
+  private wakeChanged(): void {
+    const { climate, grid } = this;
+    const moved = climate.temp.map((t, c) => (Math.abs(t - this.knownTemp[c]!) > 0.3 || Math.abs(climate.rain[c]! - this.knownRain[c]!) > 0.006 ? 1 : 0));
+    for (let c = 0; c < moved.length; c++) if (moved[c]) { this.knownTemp[c] = climate.temp[c]!; this.knownRain[c] = climate.rain[c]!; }
+    for (let tile = 0; tile < grid.tiles; tile++) {
+      for (let k = 0; k < TILE_CELLS; k += 1) if (moved[this.blendAt[(tile * TILE_CELLS + k) * 3]!]) { this.wake(tile); break; }
+    }
+  }
+
+  private wake(tile: number): void {
+    if (this.active[tile]) return;
+    this.active[tile] = 1;
+    this.since[tile] = this.clock;
+  }
+
+  private targetGreen(i: number): number {
+    if (this.water[i]! > 0 || this.above(i) <= 0.0015) return 0;
+    return greenTarget(this.tempOf(i) + this.rough[i]! * 5, this.rainOf(i) + this.rough[i]! * 0.12) * (1 - this.fire.ash[i]!);
+  }
+
+  private targetIce(i: number): number { return iceTarget(this.tempOf(i), this.rough[i]!); }
 
   private forTilesNear(x: number, y: number, z: number, radius: number, fn: (tile: number) => void): void {
     const { tileDir, tileReach, tiles } = this.grid;
@@ -122,7 +222,8 @@ export class Planet {
 
   /** Copy a tile the first time a stroke changes it, so undo costs only what was touched. */
   private remember(tile: number): void {
-    this.active[tile] = 1;
+    this.wake(tile);
+    this.stale = true;
     if (!this.open || this.open.tiles.has(tile)) return;
     this.open.tiles.set(tile, this.copyTile(tile));
   }
@@ -140,13 +241,30 @@ export class Planet {
   /** Every stroke still standing, in order. With the seed, this is the whole planet. */
   get strokes(): Stroke[] { return [...this.kept, ...this.done.map((m) => m.stroke)]; }
 
-  begin(tool: Tool): void {
+  begin(tool: Tool | 'dials'): void {
     this.end();
-    this.open = { stroke: { tool, dabs: [] }, tiles: new Map() };
+    this.open = { stroke: { tool, dabs: [] }, tiles: new Map(), globals: null };
+  }
+
+  /** Turn the dials. Counts as part of the current stroke, so one drag is one undo. */
+  setGlobals(g: Globals): void {
+    if (this.open) {
+      this.open.globals ??= { ...this.globals };
+      this.open.stroke.globals = { ...g };
+    }
+    this.useGlobals(g);
+  }
+
+  private useGlobals(g: Globals): void {
+    const seaMoved = g.sea !== this.globals.sea;
+    this.globals = { ...g };
+    this.basin.sea = g.sea;
+    this.stale = true;
+    if (seaMoved) for (let t = 0; t < this.grid.tiles; t++) this.wake(t);
   }
 
   end(): void {
-    if (this.open?.tiles.size) {
+    if (this.open && (this.open.tiles.size || this.open.globals)) {
       this.done.push(this.open);
       if (this.done.length > UNDO_LIMIT) this.kept.push(this.done.shift()!.stroke);
       this.undone = [];
@@ -161,6 +279,9 @@ export class Planet {
     const m = from.pop();
     if (!m) return false;
     const { height, water, bulge } = this;
+    this.fire.clear();
+    this.stale = true;
+    if (m.globals) { const now = { ...this.globals }; this.useGlobals(m.globals); m.globals = now; }
     for (const [tile, saved] of m.tiles) {
       const at = tile * TILE_CELLS, now = this.copyTile(tile);
       const shown = new Float32Array(TILE_CELLS);
@@ -173,7 +294,7 @@ export class Planet {
         if (now[k] !== height[i]) this.print[i] = 0;
       }
       m.tiles.set(tile, now);
-      this.active[tile] = 1;
+      this.wake(tile);
     }
     to.push(m);
     return true;
@@ -181,7 +302,7 @@ export class Planet {
 
   /** Replay strokes from a log. */
   replay(strokes: Stroke[]): void {
-    for (const s of strokes) { this.begin(s.tool); for (const d of s.dabs) this.apply(d); this.end(); }
+    for (const s of strokes) { this.begin(s.tool); if (s.globals) this.setGlobals(s.globals); for (const d of s.dabs) this.apply(d); this.end(); }
   }
 
   /** Use the current stroke's tool once. */
@@ -191,7 +312,7 @@ export class Planet {
     dabs.push(dab);
     if (tool === 'smooth') this.smooth(dab);
     else if (tool === 'raise' || tool === 'carve') this.shape(dab, tool === 'raise');
-    else this.weather(dab, tool);
+    else if (tool !== 'dials') this.weather(dab, tool);
   }
 
   /** Calls fn(cell, falloff) for each cell in the brush. Falloff is 1 in the middle and 0 at the rim. */
@@ -224,10 +345,10 @@ export class Planet {
       if (up) {
         // Crests stay fixed in place, so a held press grows a sharp range instead of a dome.
         const crest = ridged(this.noise, dir[i * 3]! * 6.2 + 40, dir[i * 3 + 1]! * 6.2, dir[i * 3 + 2]! * 6.2, 4);
-        const give = h < 0 ? 1.9 : 0.22 + 2.5 * crest * crest * crest;
+        const give = this.above(i) < 0 ? 1.9 : 0.5 + 2.3 * crest * crest * crest;
         dh = dab.strength * fall * give * (1 - clamp(h / MAX_HEIGHT, 0, 1));
       } else {
-        dh = -dab.strength * fall * (h > 0 ? 1 + h * 9 : 0.8) * (1 - clamp(h / MIN_HEIGHT, 0, 1));
+        dh = -dab.strength * fall * (this.above(i) > 0 ? 1 + h * 9 : 0.8) * (1 - clamp(h / MIN_HEIGHT, 0, 1));
       }
       this.height[i] = h + dh;
       this.bulge[i] = clamp(this.bulge[i]! + dh * 0.3, -0.016, 0.016);
@@ -306,15 +427,18 @@ export class Planet {
         this.damp[i] = Math.min(1, this.damp[i]! + fall * push);
         this.wet[i] = Math.min(0.8, this.wet[i]! + fall * 0.05);
         this.glow[i] = this.glow[i]! * (1 - fall * 0.2);
+        this.fire.douse(i);
       } else if (tool === 'heat') {
         this.warm[i] = Math.min(0.8, this.warm[i]! + fall * push);
         this.damp[i] = this.damp[i]! * (1 - fall * 0.01);
         this.glow[i] = Math.min(1, this.glow[i]! + fall * 0.05);
         this.wet[i] = this.wet[i]! * (1 - fall * 0.1);
+        if (this.glow[i]! > 0.45) this.fire.light(i);
         if (fall > 0.2 && this.water[i]! > 0) lake.push(i);
       } else {
         this.warm[i] = Math.max(-1.2, this.warm[i]! - fall * push);
         this.glow[i] = this.glow[i]! * (1 - fall * 0.2);
+        this.fire.douse(i);
       }
     });
     // Water runs downhill from the middle of the brush and fills whatever hollow it finds.
@@ -322,13 +446,22 @@ export class Planet {
     if (lake.length) this.relevel(lake, 0.985); // boiling off
   }
 
-  /** Let fresh clay sag, dry and re-green. Returns the tiles that changed. */
-  settle(dt: number): number[] {
+  /**
+   * Let fresh clay sag, dry and re-green. Returns the tiles that changed. At most
+   * `most` tiles are handled per call, taking turns, so a planet-wide change
+   * never causes a hitch.
+   */
+  settle(step: number, most = Infinity): number[] {
     const changed: number[] = [];
-    const sag = Math.max(0, 1 - dt * 3.2);
-    for (let tile = 0; tile < this.grid.tiles; tile++) {
+    this.clock += step;
+    for (let k = 0; k < this.grid.tiles && changed.length < most; k++) {
+      const tile = this.cursor;
+      this.cursor = (tile + 1) % this.grid.tiles;
       if (!this.active[tile]) continue;
       changed.push(tile);
+      const dt = Math.min(this.clock - this.since[tile]!, 0.3);
+      this.since[tile] = this.clock;
+      const sag = Math.max(0, 1 - dt * 3.2);
       let busy = false;
       const end = (tile + 1) * TILE_CELLS;
       for (let i = tile * TILE_CELLS; i < end; i++) {
@@ -340,9 +473,13 @@ export class Planet {
         this.glow[i] = e;
         const dry = 1 - smoothstep(0.1, 0.65, w);
 
+        // Ash fades and feeds what grows next.
+        const a = this.fire.flame[i]! > 0 ? this.fire.ash[i]! : Math.max(0, this.fire.ash[i]! - dt * 0.055);
+        this.fire.ash[i] = a;
+
         const tg = this.targetGreen(i), g = this.green[i]!;
         // Spreads fastest from edges that are already green, so growth creeps inward.
-        const pace = (0.05 + g * 1.5) * dry * (0.7 + clamp(this.rough[i]! + 0.3, 0, 1));
+        const pace = (0.05 + g * 1.5) * dry * (0.7 + clamp(this.rough[i]! + 0.3, 0, 1)) * (1 + a);
         const g2 = g < tg ? Math.min(tg, g + pace * dt) : Math.max(tg, g - dt * 1.2);
         this.green[i] = g2;
 
@@ -352,17 +489,17 @@ export class Planet {
         this.ice[i] = frozen;
 
         // Rain and roots soften fingerprints.
-        const p = Math.max(0, this.print[i]! - dt * (0.012 + 0.05 * this.rain[i]! + 0.06 * g2));
+        const p = Math.max(0, this.print[i]! - dt * (0.012 + 0.05 * this.rainOf(i) + 0.06 * g2));
         this.print[i] = p;
 
-        if (Math.abs(b) >= 1e-5 || w > 0 || e > 0 || p > 0 || g2 !== tg || frozen !== ti) busy = true;
+        if (Math.abs(b) >= 1e-5 || w > 0 || e > 0 || a > 0 || p > 0 || g2 !== tg || frozen !== ti) busy = true;
       }
       if (!busy) this.active[tile] = 0;
     }
     return changed;
   }
 
-  /** RGBA layers for the renderer: [surface height, green, ice, wet], [printU, printV, print, rain], [water, warm, glow, -]. */
+  /** RGBA layers for the renderer: [surface height, green, ice, wet], [printU, printV, print, ash], [water, warm, glow, flame]. */
   writeTile(tile: number, surface: Float32Array, touch: Float32Array, matter: Float32Array, offset: number): void {
     const start = tile * TILE_CELLS;
     for (let k = 0; k < TILE_CELLS; k++) {
@@ -374,7 +511,8 @@ export class Planet {
       touch[o] = this.printU[i]!;
       touch[o + 1] = this.printV[i]!;
       touch[o + 2] = this.print[i]!;
-      touch[o + 3] = Math.min(1, this.rain[i]! + this.damp[i]!);
+      touch[o + 3] = this.fire.ash[i]!;
+      matter[o + 3] = this.fire.flame[i]!;
       matter[o] = this.water[i]!;
       matter[o + 1] = this.warm[i]!;
       matter[o + 2] = this.glow[i]!;
@@ -396,6 +534,7 @@ export class Planet {
   checksum(): number {
     let h = 0x811c9dc5;
     for (const f of this.truth) for (const w of new Uint32Array(f.buffer)) h = Math.imul(h ^ w, 0x01000193);
+    for (const w of new Uint32Array(new Float64Array(Object.values(this.globals)).buffer)) h = Math.imul(h ^ w, 0x01000193);
     return (h ^ FACES) >>> 0;
   }
 }

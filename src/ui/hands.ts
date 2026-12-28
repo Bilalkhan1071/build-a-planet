@@ -66,7 +66,8 @@ export class Hands {
     return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
   }
 
-  private startSpin(): void {
+  /** Timing uses the moment of touch, not of handling, so a slow frame cannot cancel a spin. */
+  private startSpin(at: number): void {
     this.level = null;
     const m = this.middle();
     this.press = null;
@@ -74,7 +75,7 @@ export class Hands {
     this.grabbed = this.world.grab(m.x, m.y);
     this.spin.set(0, 0, 0);
     this.pinch = this.spread();
-    this.lastMove = performance.now();
+    this.lastMove = at;
   }
 
   private readonly down = (e: PointerEvent): void => {
@@ -84,7 +85,7 @@ export class Hands {
     const at = { x: e.clientX, y: e.clientY };
     this.fingers.set(e.pointerId, at);
     const sculpt = this.fingers.size === 1 && this.tool !== 'spin' && e.button === 0 && !e.shiftKey && this.world.pick(at.x, at.y);
-    if (sculpt) { this.press = at; this.hover = null; } else this.startSpin();
+    if (sculpt) { this.press = at; this.hover = null; } else this.startSpin(e.timeStamp);
   };
 
   private readonly move = (e: PointerEvent): void => {
@@ -95,7 +96,7 @@ export class Hands {
     const m = this.middle(), to = this.world.grab(m.x, m.y);
     const turn = new THREE.Quaternion().setFromUnitVectors(this.grabbed, to);
     this.world.planet.quaternion.premultiply(turn);
-    const now = performance.now(), dt = Math.max((now - this.lastMove) / 1000, 0.004);
+    const now = e.timeStamp, dt = Math.max((now - this.lastMove) / 1000, 0.004);
     const angle = 2 * Math.acos(Math.min(1, turn.w));
     const v = new THREE.Vector3(turn.x, turn.y, turn.z);
     if (v.lengthSq() > 0) v.normalize().multiplyScalar(Math.min(angle / dt, 9));
@@ -111,9 +112,9 @@ export class Hands {
   private readonly up = (e: PointerEvent): void => {
     if (!this.fingers.delete(e.pointerId)) return;
     if (this.fingers.size === 0) {
-      if (this.spinning && performance.now() - this.lastMove > 90) this.spin.set(0, 0, 0); // held still, then let go
+      if (this.spinning && e.timeStamp - this.lastMove > 90) this.spin.set(0, 0, 0); // held still, then let go
       this.spinning = false; this.press = null; this.grabbed = null;
-    } else if (this.spinning) this.startSpin(); // a finger lifted: keep spinning, never start sculpting
+    } else if (this.spinning) this.startSpin(e.timeStamp); // a finger lifted: keep spinning, never start sculpting
   };
 
   update(dt: number): void {

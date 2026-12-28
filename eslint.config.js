@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'shots'] },
+  { ignores: ['dist', 'dist-check', 'node_modules', 'shots'] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   { rules: { '@typescript-eslint/no-non-null-assertion': 'off' } },

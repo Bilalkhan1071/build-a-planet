@@ -4,7 +4,7 @@ import type { Skin } from '../skins/skin';
 import { buildBall } from './ball';
 import common from './common.glsl?raw';
 import { Crumbs } from './crumbs';
-import { Fields } from './fields';
+import { Fields, WeatherMap } from './fields';
 
 const PLANET_VERT = /* glsl */ `
 out vec3 vDir;
@@ -50,6 +50,16 @@ export class World {
   readonly planet = new THREE.Group();
   readonly crumbs: Crumbs;
   fields: Fields | null = null;
+  weather: WeatherMap | null = null;
+  /** The planet as it was before the last change. */
+  private before: { fields: Fields; weather: WeatherMap; sea: number; sun: number } | null = null;
+  private comparing = false;
+  /** Dial values as drawn. They ease towards `sea` and `sun`. */
+  sea = 0;
+  sun01 = 1;
+  private view = 0;
+  private readonly spindle: THREE.Mesh;
+  private spindleWant = 0;
   level = 0;
   zoom = 1;
   /** Average milliseconds between frames. */
@@ -71,6 +81,9 @@ export class World {
       uSurface: { value: null as THREE.CubeTexture | null },
       uTouch: { value: null as THREE.CubeTexture | null },
       uMatter: { value: null as THREE.CubeTexture | null },
+      uAir: { value: null as THREE.CubeTexture | null }, uWind: { value: null as THREE.CubeTexture | null },
+      uSea: { value: 0 }, uSun: { value: 1 }, uNatural: { value: 1 },
+      uViewA: { value: 0 }, uViewB: { value: 0 }, uViewMix: { value: 1 },
       uNoise: { value: blank },
       uLight: { value: skin.light.clone() },
       uRoomLight: { value: skin.light.clone() },
@@ -99,19 +112,25 @@ export class World {
     clouds.renderOrder = 1;
     for (const m of [wall, ball, clouds]) m.frustumCulled = false;
     this.crumbs = new Crumbs(material(CRUMB_VERT, skin.crumbs));
-    this.planet.add(ball, clouds, this.crumbs.points);
+    // The potter's spindle. Shows which way the planet is tipped.
+    this.spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 2.62, 10), new THREE.MeshBasicMaterial({ color: 0x2a2320 }));
+    this.spindle.visible = false;
+    this.planet.add(ball, clouds, this.crumbs.points, this.spindle);
     this.scene.add(wall, this.planet);
 
-    canvas.addEventListener('webglcontextrestored', () => { this.fields?.refill(); });
+    canvas.addEventListener('webglcontextrestored', () => { for (const f of [this.fields, this.weather, this.before?.fields, this.before?.weather]) f?.refill(); });
   }
 
   receive(m: FromWorker): void {
     if (m.type === 'world') {
+      if (this.fields) { this.fields.apply(m.patch); return; } // a fresh planet reuses the same textures
       this.fields = new Fields(m.n);
       this.fields.apply(m.patch);
-      this.u.uSurface.value = this.fields.surface;
-      this.u.uTouch.value = this.fields.touch;
-      this.u.uMatter.value = this.fields.matter;
+      this.useMaps();
+    } else if (m.type === 'climate') {
+      this.weather ??= new WeatherMap(m.n);
+      this.weather.set(m.air, m.wind);
+      this.useMaps();
     } else if (m.type === 'patch') this.fields?.apply(m.patch);
     else if (m.type === 'noise') {
       const t = new THREE.Data3DTexture(m.data, m.size, m.size, m.size);
@@ -120,6 +139,59 @@ export class World {
       t.needsUpdate = true;
       this.u.uNoise.value = t;
     }
+  }
+
+  /** Point the shaders at today's planet, or at the one before the last change. */
+  private useMaps(): void {
+    const from = this.comparing && this.before ? this.before : { fields: this.fields, weather: this.weather };
+    this.u.uSurface.value = from.fields?.surface ?? null;
+    this.u.uTouch.value = from.fields?.touch ?? null;
+    this.u.uMatter.value = from.fields?.matter ?? null;
+    this.u.uAir.value = from.weather?.air ?? null;
+    this.u.uWind.value = from.weather?.wind ?? null;
+  }
+
+  /** Call just before anything changes. */
+  remember(): void {
+    if (!this.fields || !this.weather) return;
+    this.before ??= { fields: new Fields(this.fields.n), weather: new WeatherMap(this.weather.n), sea: 0, sun: 1 };
+    this.before.fields.copyFrom(this.fields);
+    this.before.weather.copyFrom(this.weather);
+    this.before.sea = this.u.uSea.value;
+    this.before.sun = this.u.uSun.value;
+  }
+  forget(): void { this.before = null; this.compare(false); }
+  get compareState(): boolean { return this.comparing; }
+  get canCompare(): boolean { return this.before !== null; }
+  compare(on: boolean): void { this.comparing = on && this.before !== null; this.useMaps(); }
+
+  /** 0 natural, 1 warmth, 2 wind, 3 rain, 4 biomes. */
+  setView(view: number, instant: boolean): void {
+    if (view === this.view) return;
+    this.u.uViewA.value = this.view;
+    this.u.uViewB.value = this.view = view;
+    this.u.uViewMix.value = instant ? 1 : 0;
+  }
+
+  showSpindle(on: boolean): void { this.spindleWant = on ? 1 : 0; }
+
+  /** What the weather is like at a spot, for the little label. */
+  weatherAt(d: THREE.Vector3): { height: number; water: number; temp: number; rain: number; wind: THREE.Vector3 } | null {
+    if (!this.fields || !this.weather) return null;
+    const w = this.weather.at(d), m = this.fields.matterAt(d), height = this.fields.heightAt(d) - this.sea;
+    return { height, water: m.water, temp: w.temp - Math.max(height, 0) * 230 + m.warm * 45, rain: w.rain, wind: w.wind };
+  }
+
+  private glide(dt: number): void {
+    const k = Math.min(1, dt * 7), past = this.comparing ? this.before : null;
+    this.u.uSea.value += ((past?.sea ?? this.sea) - this.u.uSea.value) * (past ? 1 : k);
+    this.u.uSun.value += ((past?.sun ?? this.sun01) - this.u.uSun.value) * k;
+    this.u.uViewMix.value = Math.min(1, this.u.uViewMix.value + dt / 0.9);
+    if (this.u.uViewMix.value >= 1) this.u.uViewA.value = this.view;
+    this.u.uNatural.value += ((this.view === 0 ? 1 : 0) - this.u.uNatural.value) * Math.min(1, dt * 5);
+    const s = this.spindle.scale.y + (this.spindleWant - this.spindle.scale.y) * Math.min(1, dt * 9);
+    this.spindle.scale.y = Math.max(s, 0.01);
+    this.spindle.visible = s > 0.78;
   }
 
   set time(t: number) { this.u.uTime.value = t; }
@@ -182,7 +254,7 @@ export class World {
       p.copy(o).addScaledVector(d, t);
       const r = p.length();
       n.copy(p).divideScalar(r);
-      if (r <= 1 + Math.max(this.fields?.heightAt(n) ?? 0, 0)) return n;
+      if (r <= 1 + Math.max((this.fields?.heightAt(n) ?? 0) - this.sea, 0)) return n;
     }
     return null;
   }
@@ -200,8 +272,9 @@ export class World {
   }
 
   render(dt: number): void {
+    this.glide(dt);
     this.place();
-    if (!this.fields) return;
+    if (!this.fields || !this.weather) return;
     this.fields.flush(this.renderer);
     this.crumbs.update(dt);
     this.renderer.render(this.scene, this.camera);

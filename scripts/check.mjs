@@ -1,16 +1,14 @@
-// Behavior checks in a real browser, against the dev server. Usage: npm run check
-import { chromium } from 'playwright-core';
+// Behavior checks in a real browser, with no local server. Usage: npm run check
+import { context, launch, url, wait } from './browser.mjs';
 import { mkdirSync } from 'node:fs';
 
-const url = process.env.URL_BASE ?? 'http://localhost:5173/';
 mkdirSync('shots', { recursive: true });
-const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const browser = await launch();
 let failed = 0;
 const ok = (name, pass, detail = '') => { if (!pass) failed++; console.log(pass ? 'ok  ' : 'FAIL', name, detail); };
 
 async function open(options = {}, size = [1100, 760]) {
-  const ctx = await browser.newContext({ viewport: { width: size[0], height: size[1] }, ...options });
+  const ctx = await context(browser, { viewport: { width: size[0], height: size[1] }, ...options });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => ok('no page errors', false, e.message));
   await page.goto(url);
@@ -23,7 +21,7 @@ const apart = (a, b) => 1 - Math.abs(a.reduce((s, v, i) => s + v * b[i], 0));
 const landUnder = (page, x, y) => page.evaluate(([px, py]) => { const d = window.planet.pick(px, py); return d ? { d: d.toArray(), h: window.planet.fields.heightAt(d) } : null; }, [x, y]);
 const heightOf = (page, d) => page.evaluate((v) => { const V = window.planet.sun.constructor; return window.planet.fields.heightAt(new V(...v)); }, d);
 const find = (page, want) => page.evaluate((sea) => {
-  const w = window.planet, cx = window.innerWidth * 0.55, cy = window.innerHeight / 2, r = w.screenRadius;
+  const w = window.planet, cx = window.innerWidth * 0.5, cy = window.innerHeight / 2, r = w.screenRadius;
   for (let y = -0.6; y < 0.6; y += 0.05) for (let x = -0.6; x < 0.6; x += 0.05) {
     const at = [cx + x * r, cy + y * r], d = w.pick(...at);
     if (!d) continue;
@@ -34,8 +32,8 @@ const find = (page, want) => page.evaluate((sea) => {
   return null;
 }, want === 'sea');
 
-await Promise.all([
-  (async () => { // mouse
+const jobs = [
+  async () => { // mouse
     const page = await open({ reducedMotion: 'reduce' });
     const at = await find(page, 'land');
     const before = await landUnder(page, ...at), q0 = await turn(page);
@@ -48,22 +46,22 @@ await Promise.all([
     ok('dragging the wall spins', apart(q0, q1) > 1e-4);
     ok('spin keeps going after release', apart(q1, q2) > 1e-6);
     ok('spinning does not sculpt', Math.abs((await heightOf(page, before.d)) - after) < 0.006);
-  })(),
-  (async () => { // island
+  },
+  async () => { // island
     const page = await open({ reducedMotion: 'reduce' });
     const at = await find(page, 'sea');
     ok('found open sea', !!at);
     await page.mouse.move(...at); await page.mouse.down(); await wait(3200); await page.mouse.up();
     ok('raising the sea bed makes an island', (await page.textContent('#hint')).includes('island'));
     await page.screenshot({ path: 'shots/check-island.png' });
-  })(),
-  (async () => { // keyboard
+  },
+  async () => { // keyboard
     const page = await open({ reducedMotion: 'reduce' });
     const q0 = await turn(page);
     await page.focus('#stage');
     await page.keyboard.down('ArrowRight'); await wait(300); await page.keyboard.up('ArrowRight'); await wait(2500);
     ok('arrow keys spin', apart(q0, await turn(page)) > 1e-4);
-    const size = page.viewportSize(), mid = [size.width * 0.5 + 60, size.height / 2];
+    const size = page.viewportSize(), mid = [size.width * 0.5, size.height / 2];
     const before = await landUnder(page, ...mid);
     await page.keyboard.down(' '); await wait(900); await page.keyboard.up(' '); await wait(200);
     ok('space raises land', (await heightOf(page, before.d)) > before.h + 0.01);
@@ -74,18 +72,18 @@ await Promise.all([
     await page.focus('[data-size="1"]'); await page.keyboard.press('ArrowRight');
     ok('arrows move inside a control group', (await page.getAttribute('[data-size="2"]', 'aria-checked')) === 'true');
     await page.screenshot({ path: 'shots/check-focus.png' });
-  })(),
-  (async () => { // lost graphics
+  },
+  async () => { // lost graphics
     const page = await open({ reducedMotion: 'reduce' });
-    const red = () => page.evaluate(() => { const w = window.planet, gl = w.renderer.getContext(); w.render(0); const p = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth * 0.55, gl.drawingBufferHeight / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); return [...p]; });
+    const red = () => page.evaluate(() => { const w = window.planet, gl = w.renderer.getContext(); w.render(0); const p = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth * 0.5, gl.drawingBufferHeight / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); return [...p]; });
     const a = await red();
     await page.evaluate(() => { window.lose = window.planet.renderer.getContext().getExtension('WEBGL_lose_context'); window.lose.loseContext(); });
     await wait(400); await page.evaluate(() => { window.lose.restoreContext(); }); await wait(900);
     const b = await red();
     ok('picture returns after losing the graphics context', a.every((v, i) => Math.abs(v - b[i]) < 40) && b[0] + b[1] + b[2] > 20, `${a} / ${b}`);
     await page.screenshot({ path: 'shots/check-restored.png' });
-  })(),
-  (async () => { // touch
+  },
+  async () => { // touch
     const page = await open({ reducedMotion: 'reduce', hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, [393, 852]);
     const cdp = await page.context().newCDPSession(page);
     const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
@@ -97,8 +95,8 @@ await Promise.all([
     ok('two fingers zoom', (await page.evaluate(() => window.planet.zoom)) > z0 * 1.2);
     ok('two fingers barely mark the clay', Math.abs((await heightOf(page, before.d)) - before.h) < 0.004);
     ok('page does not scroll sideways', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-  })(),
-  (async () => { // the other tools, undo and the sun
+  },
+  async () => { // the other tools, undo and the sun
     const page = await open({ reducedMotion: 'reduce' });
     const at = await find(page, 'land');
     const hold = async (tool, ms) => { await page.click(`[data-tool=${tool}]`); await page.mouse.move(...at); await page.mouse.down(); await wait(ms); await page.mouse.up(); await wait(250); };
@@ -118,12 +116,65 @@ await Promise.all([
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down(); await page.mouse.move(1000, 200, { steps: 6 }); await page.mouse.up();
     const l1 = await page.evaluate(() => window.planet.sun.toArray());
     ok('the sun can be dragged', l0[0] < 0 && l1[0] > 0.3);
-  })(),
-  (async () => { // phone on its side
+  },
+  async () => { // climate, views, before and after
+    const page = await open({ reducedMotion: 'reduce' });
+    const warm = () => page.evaluate(() => { const w = window.planet, V = w.sun.constructor; return w.weather.at(new V(1, 0, 0)).temp; });
+    const t0 = await warm();
+    for (const v of ['warmth', 'wind', 'rain', 'lands']) {
+      await page.click(`[data-view=${v}]`); await page.mouse.move(550, 380); await wait(150);
+      ok(`${v} view has a legend and a label`, (await page.isVisible('#legend')) && (await page.textContent('#readout')).length > 0);
+    }
+    await page.keyboard.press('v');
+    ok('the legend leaves with the view', !(await page.isVisible('#legend')));
+    ok('before starts empty', await page.isDisabled('#before'));
+    await page.focus('[data-dial=sun]'); for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowDown');
+    await wait(2600);
+    const t1 = await warm();
+    ok('a weaker sun cools the planet', t1 < t0 - 8, `${t0.toFixed(0)} -> ${t1.toFixed(0)}`);
+    const sunNow = () => page.evaluate(() => window.planet.compareState);
+    const box = await page.locator('#before').boundingBox();
+    await page.mouse.move(box.x + 20, box.y + 20); await page.mouse.down(); await wait(80);
+    ok('holding Before shows the old planet', await sunNow());
+    await page.mouse.up(); await wait(80);
+    ok('letting go returns to now', !(await sunNow()));
+    await page.click('#undo'); await wait(2600);
+    ok('undo restores dial and climate', Math.abs((await warm()) - t0) < 1.5 && (await page.textContent('[data-dial=sun] .dial-value')) === '100%');
+  },
+  async () => { // fire, then a fresh planet
+    const page = await open({ reducedMotion: 'reduce' });
+    const forest = await page.evaluate(() => {
+      const w = window.planet, r = w.screenRadius; let best = null, score = -1;
+      for (let y = -0.8; y < 0.8; y += 0.04) for (let x = -0.8; x < 0.8; x += 0.04) {
+        const at = [window.innerWidth / 2 + x * r, window.innerHeight / 2 + y * r], d = w.pick(...at);
+        if (!d) continue;
+        let n = 0;
+        for (let k = 0; k < 24; k++) { const e = d.clone(); e.x += Math.cos(k) * 0.02 * (k % 6); e.y += Math.sin(k) * 0.02 * (k % 6); const s = w.weatherAt(e.normalize()); if (s.height > 0.002 && s.rain > 0.44 && s.rain < 0.72 && s.temp > 6) n++; }
+        if (n > score) { score = n; best = at; }
+      }
+      return best;
+    });
+    const burning = () => page.evaluate(() => window.fireSize());
+    await page.click('[data-tool=heat]'); await page.mouse.move(...forest); await page.mouse.down(); await wait(900); await page.mouse.up(); await page.mouse.move(20, 300);
+    let peak = 0; for (let i = 0; i < 14; i++) { await wait(180); peak = Math.max(peak, await burning()); if (i === 7) await page.screenshot({ path: 'shots/check-fire.png' }); }
+    ok('heating a forest starts a wildfire', peak > 100, `${peak} patches`);
+    await page.click('#undo'); await wait(500);
+    ok('undo puts the fire out', (await burning()) === 0);
+    const h = () => page.evaluate(() => { const w = window.planet, V = w.sun.constructor; return [1, 2, 3, 4].map((k) => w.fields.heightAt(new V(Math.sin(k), 0.2, Math.cos(k)).normalize())).join(); });
+    const old = await h();
+    await page.click('#fresh'); await wait(100);
+    ok('New asks first', (await h()) === old && (await page.textContent('#fresh span')) === 'Sure?');
+    await page.click('#fresh'); await wait(2500);
+    ok('New makes a different planet', (await h()) !== old);
+    await page.screenshot({ path: 'shots/check-new.png' });
+  },
+  async () => { // phone on its side
     const page = await open({ reducedMotion: 'reduce', hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, [852, 393]);
     await wait(600); await page.screenshot({ path: 'shots/check-landscape.png' });
-  })(),
-]);
+  },
+];
+// Four planets at a time: more would slow each other down and skew the results.
+await Promise.all(Array.from({ length: 4 }, async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await job(); }));
 await browser.close();
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);
