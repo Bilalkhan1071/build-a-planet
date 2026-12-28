@@ -76,9 +76,11 @@ export class Fields {
   readonly surface: THREE.CubeTexture;
   readonly touch: THREE.CubeTexture;
   readonly matter: THREE.CubeTexture;
+  readonly flow: THREE.CubeTexture;
   private readonly surfaceData: Uint16Array[];
   private readonly touchData: Uint16Array[];
   private readonly matterData: Uint16Array[];
+  private readonly flowData: Uint16Array[];
   private pending: TilePatch[] = [];
   private uploaded = false;
 
@@ -87,9 +89,11 @@ export class Fields {
     this.surfaceData = faces();
     this.touchData = faces();
     this.matterData = faces();
+    this.flowData = faces();
     this.surface = this.makeCube(this.surfaceData);
     this.touch = this.makeCube(this.touchData);
     this.matter = this.makeCube(this.matterData);
+    this.flow = this.makeCube(this.flowData);
   }
 
   private makeCube(faces: Uint16Array[]): THREE.CubeTexture { return makeCube(faces, this.n); }
@@ -107,6 +111,7 @@ export class Fields {
         this.surfaceData[face]!.set(patch.surface.subarray(from, from + TILE * 4), to);
         this.touchData[face]!.set(patch.touch.subarray(from, from + TILE * 4), to);
         this.matterData[face]!.set(patch.matter.subarray(from, from + TILE * 4), to);
+        this.flowData[face]!.set(patch.flow.subarray(from, from + TILE * 4), to);
       }
     });
     if (this.uploaded) this.pending.push(patch);
@@ -118,6 +123,7 @@ export class Fields {
       renderer.initTexture(this.surface);
       renderer.initTexture(this.touch);
       renderer.initTexture(this.matter);
+      renderer.initTexture(this.flow);
       this.uploaded = true;
       return;
     }
@@ -125,10 +131,11 @@ export class Fields {
     this.send(renderer, this.surface, 'surface');
     this.send(renderer, this.touch, 'touch');
     this.send(renderer, this.matter, 'matter');
+    this.send(renderer, this.flow, 'flow');
     this.pending = [];
   }
 
-  private send(renderer: THREE.WebGLRenderer, texture: THREE.CubeTexture, layer: 'surface' | 'touch' | 'matter'): void {
+  private send(renderer: THREE.WebGLRenderer, texture: THREE.CubeTexture, layer: 'surface' | 'touch' | 'matter' | 'flow'): void {
     const gl = renderer.getContext() as WebGL2RenderingContext;
     const handle = (renderer.properties.get(texture) as { __webglTexture?: WebGLTexture }).__webglTexture;
     if (!handle) return;
@@ -154,11 +161,12 @@ export class Fields {
     this.surface.needsUpdate = true;
     this.touch.needsUpdate = true;
     this.matter.needsUpdate = true;
+    this.flow.needsUpdate = true;
   }
 
   /** Remember another planet's fields as they are now. Sent to the GPU only when looked at. */
   copyFrom(o: Fields): void {
-    for (const layer of ['surfaceData', 'touchData', 'matterData'] as const) o[layer].forEach((f, i) => { this[layer][i]!.set(f); });
+    for (const layer of ['surfaceData', 'touchData', 'matterData', 'flowData'] as const) o[layer].forEach((f, i) => { this[layer][i]!.set(f); });
     this.refill();
   }
 

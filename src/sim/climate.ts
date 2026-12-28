@@ -45,6 +45,9 @@ export class Climate {
   readonly temp = this.field();
   readonly rain = this.field();
   readonly air = this.field();
+  /** Kept for explanations: +1 where air rises, -1 where it sinks, and how hard wind climbs. */
+  readonly rising = this.field();
+  readonly lift = this.field();
   /** Share of the planet cold enough for lasting ice. */
   frozenShare = 0;
   readonly wind = new Float32Array(this.grid.cells * 3);
@@ -123,7 +126,7 @@ export class Climate {
     // --- wind ---
     // More spin splits the air into more belts: trade winds, westerlies, polar easterlies.
     const belts = clamp(1 + 2 * Math.sqrt(g.spin), 1.3, 5);
-    const lift = new Float32Array(n), sink = new Float32Array(n), up = new Float32Array(n * 3);
+    const { lift, rising: sink } = this;
     for (let c = 0; c < n; c++) {
       const x = grid.dir[c * 3]!, y = grid.dir[c * 3 + 1]!, z = grid.dir[c * 3 + 2]!;
       const lat = latitude[c]!, phase = Math.abs(lat) * belts * 2 * HALF_PI, s = dsin(phase);
@@ -140,7 +143,6 @@ export class Climate {
         const dh = (Math.max(height[nb[c * 4 + k]!]!, 0) - h) / (2 * SPACING), o = c * 12 + k * 3;
         gx += dh * toward[o]!; gy += dh * toward[o + 1]!; gz += dh * toward[o + 2]!;
       }
-      up.set([gx, gy, gz], c * 3);
       const climb = wx * gx + wy * gy + wz * gz;
       lift[c] = climb;
       // Mountains turn the wind along their flanks.

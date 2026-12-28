@@ -7,6 +7,8 @@ export interface Water {
   sea: number;
   /** Called before a cell's water changes. */
   touch: (cell: number) => void;
+  /** Called for each cell water runs over on its way down. */
+  trace: (cell: number) => void;
   seen: Uint32Array;
   stamp: number;
 }
@@ -65,6 +67,7 @@ export function addWater(w: Water, start: number, volume: number): number {
       let best = at, low = level(at) - FLAT;
       for (let k = 0; k < 4; k++) { const c = nb[at * 4 + k]!, l = level(c); if (l < low) { best = c; low = l; } }
       if (best === at) break;
+      w.trace(at);
       at = best;
     }
     const stamp = ++w.stamp, pool: number[] = [], edge = new Lowest();

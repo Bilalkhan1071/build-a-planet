@@ -4,6 +4,10 @@ export class Sound {
   private ctx: AudioContext | null = null;
   private out: GainNode | null = null;
   private fire: GainNode | null = null;
+  private air: { gain: GainNode; tone: BiquadFilterNode } | null = null;
+  private mood = { temp: 15, green: 0.5, ice: 0.1, rain: 0.4 };
+  private ringed = false;
+  private nextNote = 0;
   private squish: { gain: GainNode; tone: BiquadFilterNode } | null = null;
 
   /** Call from a user gesture. */
@@ -47,6 +51,14 @@ export class Sound {
     this.fire = ctx.createGain();
     this.fire.gain.value = 0;
     src.connect(low).connect(this.fire).connect(this.out);
+    // Wind over the planet, always there but barely.
+    const airTone = ctx.createBiquadFilter();
+    airTone.type = 'bandpass'; airTone.frequency.value = 500; airTone.Q.value = 0.8;
+    const airGain = ctx.createGain();
+    airGain.gain.value = 0;
+    src.connect(airTone).connect(airGain).connect(this.out);
+    this.air = { gain: airGain, tone: airTone };
+    this.nextNote = ctx.currentTime + 1.5;
   }
 
   /** The sound of a tool at work. speed: how fast the finger moves; height: how tall the clay is (0..1). */
@@ -77,9 +89,45 @@ export class Sound {
   /** 0 = no fire, 1 = a huge one. */
   blaze(size: number, dt: number): void {
     if (!this.ctx || !this.fire) return;
-    this.fire.gain.setTargetAtTime(size * 0.6, this.ctx.currentTime, 0.2);
+    if (this.ctx.currentTime > this.rumbleUntil) this.fire.gain.setTargetAtTime(size * 0.6, this.ctx.currentTime, 0.2);
     if (Math.random() < size * 24 * dt) this.ping(300 + Math.random() * 900, 0.03, 0.05, 0.5);
   }
+
+  setMood(mood: { temp: number; green: number; ice: number; rain: number }, ringed: boolean): void { this.mood = mood; this.ringed = ringed; }
+
+  /**
+   * Slow music from struck bowls. The planet picks the notes: icy worlds ring
+   * high and sparse, lush ones are warm and busy, scorched ones low and lonely.
+   */
+  hum(): void {
+    if (!this.ctx || !this.air || !this.on) return;
+    const t = this.ctx.currentTime, { temp, green, ice, rain } = this.mood;
+    this.air.gain.gain.setTargetAtTime(0.035 + ice * 0.09, t, 1.5);
+    this.air.tone.frequency.setTargetAtTime(420 + ice * 900 + Math.sin(t * 0.23) * 160, t, 0.8);
+    if (t < this.nextNote) return;
+    const scale = ice > 0.4 ? [0, 2, 7, 9, 14] : temp > 32 ? [0, 1, 5, 7, 8] : [0, 2, 4, 7, 9, 12];
+    const root = ice > 0.4 ? 392 : temp > 32 ? 147 : 220;
+    const note = root * 2 ** (scale[Math.floor(Math.random() * scale.length)]! / 12);
+    this.ping(note, 3.4, 0.05); this.ping(note * 2.64, 1.3, 0.012);
+    if (Math.random() < green) this.ping(note * 1.5, 2.8, 0.026, 1, 0.22 + Math.random() * 0.3);
+    if (this.ringed) for (let i = 0; i < 3; i++) this.ping(note * (4 + i), 1.6, 0.009, 1, 0.3 + i * 0.13);
+    this.nextNote = t + 1.3 + (1 - green) * 2.6 + (1 - rain) * 1.2 + Math.random() * 1.6;
+  }
+
+  boom(size: number): void { this.ping(92, 0.9 + size, 0.7, 0.3); this.ping(58, 1.4 + size, 0.6, 0.45); this.rumble(0.55, 1.1); }
+  crack(): void { this.ping(340, 0.07, 0.3, 0.35); this.ping(150, 0.2, 0.42, 0.4); this.rumble(0.22, 0.35); }
+  thunder(): void { this.rumble(0.16, 1.7, 0.35); }
+  whoosh(): void { this.ping(900, 0.75, 0.05, 0.16); }
+
+  /** A swell of low noise. */
+  private rumble(level: number, seconds: number, wait = 0): void {
+    if (!this.ctx || !this.fire) return;
+    const t = this.ctx.currentTime + wait;
+    this.fire.gain.setTargetAtTime(level, t, 0.03);
+    this.fire.gain.setTargetAtTime(0, t + 0.12, seconds / 3);
+    this.rumbleUntil = t + seconds;
+  }
+  private rumbleUntil = 0;
 
   /** Clay springing back, or forward again. */
   spring(back: boolean): void { this.ping(back ? 330 : 220, 0.16, 0.16, back ? 0.6 : 1.7); }

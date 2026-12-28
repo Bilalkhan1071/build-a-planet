@@ -4,6 +4,8 @@ import type { Skin } from '../skins/skin';
 import { buildBall } from './ball';
 import common from './common.glsl?raw';
 import { Crumbs } from './crumbs';
+import { Debris, RING_IN, RING_OUT } from './debris';
+import { Figures } from './figures';
 import { Fields, WeatherMap } from './fields';
 
 const PLANET_VERT = /* glsl */ `
@@ -22,6 +24,37 @@ void main() {
 const BACKDROP_VERT = /* glsl */ `
 out vec2 vUv;
 void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }`;
+const SOLID_VERT = /* glsl */ `
+in vec3 color;
+out vec3 vNor;
+out vec3 vPos;
+out vec3 vTint;
+void main() {
+  vTint = color;
+#ifdef USE_INSTANCING_COLOR
+  vTint *= instanceColor;
+#endif
+  vec4 p = instanceMatrix * vec4(position, 1.0);
+  vPos = p.xyz;
+  vNor = mat3(instanceMatrix) * normal;
+  gl_Position = projectionMatrix * modelViewMatrix * p;
+}`;
+const RING_VERT = /* glsl */ `
+out vec3 vPos;
+void main() { vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const AURORA_VERT = /* glsl */ `
+in float high;
+out vec3 vPos;
+out float vHigh;
+void main() {
+  vHigh = high;
+  float a = atan(position.z, position.x);
+  vec3 p = position;
+  p.xz *= 1.0 + 0.16 * sin(a * 3.0 + uTime * 0.07) + 0.07 * sin(a * 7.0 - uTime * 0.11);
+  p = normalize(p) * (1.035 + high * 0.15);
+  vPos = p;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+}`;
 const CRUMB_VERT = /* glsl */ `
 in float size;
 in vec4 paint;
@@ -36,11 +69,13 @@ void main() {
 
 /** Quality steps down, never up, so the picture does not flicker between levels. */
 const LEVELS = [
-  { ratio: 1.75, shadow: 11, cloud: 36 },
+  { ratio: 1.6, shadow: 10, cloud: 32 },
   { ratio: 1.5, shadow: 8, cloud: 30 },
   { ratio: 1.15, shadow: 6, cloud: 22 },
   { ratio: 0.85, shadow: 3, cloud: 15 },
 ];
+
+interface Past { fields: Fields; weather: WeatherMap; sea: number; sun: number }
 
 export interface Layout { cx: number; cy: number; radius: number }
 
@@ -49,10 +84,21 @@ export class World {
   readonly camera = new THREE.PerspectiveCamera(28, 1, 0.1, 40);
   readonly planet = new THREE.Group();
   readonly crumbs: Crumbs;
+  readonly debris: Debris;
+  readonly figures: Figures;
+  /** Ring thickness to ease towards. */
+  ring = 0;
+  night = false;
+  private shaking = 0;
+  private readonly ringMesh: THREE.Mesh;
+  private boltWait = 1;
+  onThunder: () => void = () => undefined;
   fields: Fields | null = null;
   weather: WeatherMap | null = null;
   /** The planet as it was before the last change. */
-  private before: { fields: Fields; weather: WeatherMap; sea: number; sun: number } | null = null;
+  private before: Past | null = null;
+  /** The one before that, in case the newest press was only a tap. */
+  private earlier: Past | null = null;
   private comparing = false;
   /** Dial values as drawn. They ease towards `sea` and `sun`. */
   sea = 0;
@@ -72,7 +118,7 @@ export class World {
   private readonly scene = new THREE.Scene();
   private readonly u;
 
-  constructor(canvas: HTMLCanvasElement, skin: Skin) {
+  constructor(canvas: HTMLCanvasElement, skin: Skin, private readonly calm: boolean) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.autoClear = false;
     const blank = new THREE.Data3DTexture(new Uint8Array([128, 128, 128, 128]), 1, 1, 1);
@@ -81,6 +127,9 @@ export class World {
       uSurface: { value: null as THREE.CubeTexture | null },
       uTouch: { value: null as THREE.CubeTexture | null },
       uMatter: { value: null as THREE.CubeTexture | null },
+      uFlow: { value: null as THREE.CubeTexture | null }, uRing: { value: 0 },
+      uBolts: { value: [new THREE.Vector4(0, 1, 0, 0), new THREE.Vector4(0, 1, 0, 0), new THREE.Vector4(0, 1, 0, 0)] },
+      uNight: { value: 0 },
       uAir: { value: null as THREE.CubeTexture | null }, uWind: { value: null as THREE.CubeTexture | null },
       uSea: { value: 0 }, uSun: { value: 1 }, uNatural: { value: 1 },
       uViewA: { value: 0 }, uViewB: { value: 0 }, uViewMix: { value: 1 },
@@ -115,10 +164,19 @@ export class World {
     // The potter's spindle. Shows which way the planet is tipped.
     this.spindle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 2.62, 10), new THREE.MeshBasicMaterial({ color: 0x2a2320 }));
     this.spindle.visible = false;
-    this.planet.add(ball, clouds, this.crumbs.points, this.spindle);
+    const solid = material(SOLID_VERT, skin.solid);
+    this.debris = new Debris(solid);
+    this.figures = new Figures(solid, calm);
+    const see = { transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor };
+    const flat = new THREE.RingGeometry(RING_IN, RING_OUT + 0.02, 160, 1).rotateX(-Math.PI / 2);
+    this.ringMesh = new THREE.Mesh(flat, material(RING_VERT, skin.ring, see));
+    this.ringMesh.renderOrder = 2; this.ringMesh.visible = false;
+    const aurora = new THREE.Mesh(curtains(), material(AURORA_VERT, skin.aurora, see));
+    aurora.renderOrder = 3; aurora.frustumCulled = false;
+    this.planet.add(ball, clouds, this.crumbs.points, this.spindle, this.debris.mesh, this.figures.group, this.ringMesh, aurora);
     this.scene.add(wall, this.planet);
 
-    canvas.addEventListener('webglcontextrestored', () => { for (const f of [this.fields, this.weather, this.before?.fields, this.before?.weather]) f?.refill(); });
+    canvas.addEventListener('webglcontextrestored', () => { for (const f of [this.fields, this.weather, this.before?.fields, this.before?.weather, this.earlier?.fields, this.earlier?.weather]) f?.refill(); });
   }
 
   receive(m: FromWorker): void {
@@ -147,6 +205,7 @@ export class World {
     this.u.uSurface.value = from.fields?.surface ?? null;
     this.u.uTouch.value = from.fields?.touch ?? null;
     this.u.uMatter.value = from.fields?.matter ?? null;
+    this.u.uFlow.value = from.fields?.flow ?? null;
     this.u.uAir.value = from.weather?.air ?? null;
     this.u.uWind.value = from.weather?.wind ?? null;
   }
@@ -154,13 +213,19 @@ export class World {
   /** Call just before anything changes. */
   remember(): void {
     if (!this.fields || !this.weather) return;
-    this.before ??= { fields: new Fields(this.fields.n), weather: new WeatherMap(this.weather.n), sea: 0, sun: 1 };
-    this.before.fields.copyFrom(this.fields);
-    this.before.weather.copyFrom(this.weather);
-    this.before.sea = this.u.uSea.value;
-    this.before.sun = this.u.uSun.value;
+    const slot = this.earlier ?? { fields: new Fields(this.fields.n), weather: new WeatherMap(this.weather.n), sea: 0, sun: 1 };
+    this.earlier = this.before;
+    slot.fields.copyFrom(this.fields);
+    slot.weather.copyFrom(this.weather);
+    slot.sea = this.u.uSea.value;
+    slot.sun = this.u.uSun.value;
+    this.before = slot;
   }
-  forget(): void { this.before = null; this.compare(false); }
+  /** The press was only a tap: go back to the earlier memory. */
+  unremember(): void { [this.before, this.earlier] = [this.earlier, this.before]; this.useMaps(); }
+  /** How high the remembered planet was at a spot. */
+  heightBefore(d: THREE.Vector3): number | null { return this.before?.fields.heightAt(d) ?? null; }
+  forget(): void { this.before = null; this.earlier = null; this.compare(false); }
   get compareState(): boolean { return this.comparing; }
   get canCompare(): boolean { return this.before !== null; }
   compare(on: boolean): void { this.comparing = on && this.before !== null; this.useMaps(); }
@@ -171,6 +236,42 @@ export class World {
     this.u.uViewA.value = this.view;
     this.u.uViewB.value = this.view = view;
     this.u.uViewMix.value = instant ? 1 : 0;
+  }
+
+  /** Draw one animal onto a small canvas, using the real model and lighting. */
+  portrait(kind: number, canvas: HTMLCanvasElement): void {
+    const { width: w, height: h } = canvas, target = new THREE.WebGLRenderTarget(w, h, { samples: 4 }), mesh = this.figures.pose(kind);
+    const camera = new THREE.OrthographicCamera(-0.42 * (w / h), 0.42 * (w / h), 0.42, -0.42, 0.1, 10), scene = new THREE.Scene(), home = mesh.parent!;
+    camera.position.set(1.5, 1.95, 2.1); camera.lookAt(0, 1.45, 0);
+    const light = this.u.uLight.value.clone(), night = this.u.uNight.value;
+    this.u.uLight.value.set(-0.25, 0.75, 0.62).normalize(); this.u.uNight.value = 0;
+    scene.add(mesh);
+    this.renderer.setRenderTarget(target);
+    this.renderer.setClearColor(0, 0); this.renderer.clear();
+    this.renderer.render(scene, camera);
+    const pixels = new Uint8Array(w * h * 4);
+    this.renderer.readRenderTargetPixels(target, 0, 0, w, h, pixels);
+    this.renderer.setRenderTarget(null);
+    home.add(mesh); mesh.count = 0; target.dispose();
+    this.u.uLight.value.copy(light); this.u.uNight.value = night;
+    const image = new ImageData(w, h);
+    for (let y = 0; y < h; y++) image.data.set(pixels.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    canvas.getContext('2d')!.putImageData(image, 0, 0);
+  }
+
+  shake(much: number): void { if (!this.calm) this.shaking = Math.min(1, this.shaking + much); }
+
+  /** Lightning in warm, wet places. Never more than about one soft flash a second. */
+  private storm(dt: number): void {
+    for (const b of this.u.uBolts.value) b.w *= Math.exp(-dt * 7);
+    this.boltWait -= dt;
+    if (this.boltWait > 0 || this.calm || !this.weather || this.view !== 0) return;
+    this.boltWait = 0.12;
+    const d = new THREE.Vector3().randomDirection(), w = this.weather.at(d);
+    if (w.rain < 0.68 || w.temp < 8) return;
+    this.boltWait = 1.1 + Math.random() * 2.4;
+    this.u.uBolts.value.unshift(this.u.uBolts.value.pop()!.set(d.x, d.y, d.z, 1.1));
+    if (d.dot(this.u.uEye.value) > 0) this.onThunder();
   }
 
   showSpindle(on: boolean): void { this.spindleWant = on ? 1 : 0; }
@@ -189,6 +290,7 @@ export class World {
     this.u.uViewMix.value = Math.min(1, this.u.uViewMix.value + dt / 0.9);
     if (this.u.uViewMix.value >= 1) this.u.uViewA.value = this.view;
     this.u.uNatural.value += ((this.view === 0 ? 1 : 0) - this.u.uNatural.value) * Math.min(1, dt * 5);
+    this.u.uNight.value += ((this.night ? 1 : 0) - this.u.uNight.value) * Math.min(1, dt * 2.6);
     const s = this.spindle.scale.y + (this.spindleWant - this.spindle.scale.y) * Math.min(1, dt * 9);
     this.spindle.scale.y = Math.max(s, 0.01);
     this.spindle.visible = s > 0.78;
@@ -273,10 +375,19 @@ export class World {
 
   render(dt: number): void {
     this.glide(dt);
+    this.storm(dt);
+    this.u.uRing.value += (this.ring - this.u.uRing.value) * Math.min(1, dt * 0.45);
+    this.ringMesh.visible = this.u.uRing.value > 0.12;
     this.place();
     if (!this.fields || !this.weather) return;
     this.fields.flush(this.renderer);
     this.crumbs.update(dt);
+    const ground = (d: THREE.Vector3) => (this.fields ? this.fields.heightAt(d) - this.sea : 0);
+    this.debris.update(dt, ground);
+    this.figures.update(dt, ground);
+    this.shaking = Math.max(0, this.shaking - dt * 1.9);
+    const q = this.shaking * this.shaking * 0.045;
+    this.planet.position.set((Math.random() - 0.5) * q, (Math.random() - 0.5) * q, 0);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -298,4 +409,22 @@ export class World {
     this.slow = 0; this.frameMs = 16;
     this.resize(this.width, this.height, this.layout);
   }
+}
+
+/** Two strips of curtain, one round each pole. */
+function curtains(): THREE.BufferGeometry {
+  const n = 180, pos: number[] = [], high: number[] = [], index: number[] = [];
+  for (const pole of [1, -1]) {
+    const base = pos.length / 3;
+    for (let i = 0; i <= n; i++) for (const h of [0, 1]) {
+      const a = (i / n) * Math.PI * 2, r = 0.36;
+      pos.push(Math.cos(a) * r, pole * 0.93, Math.sin(a) * r); high.push(h);
+    }
+    for (let i = 0; i < n; i++) { const k = base + i * 2; index.push(k, k + 1, k + 2, k + 2, k + 1, k + 3); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('high', new THREE.Float32BufferAttribute(high, 1));
+  g.setIndex(index);
+  return g;
 }

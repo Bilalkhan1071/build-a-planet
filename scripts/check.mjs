@@ -7,6 +7,9 @@ const browser = await launch();
 let failed = 0;
 const ok = (name, pass, detail = '') => { if (!pass) failed++; console.log(pass ? 'ok  ' : 'FAIL', name, detail); };
 
+/** Wait for something to become true, instead of guessing how long it takes. */
+const until = async (test, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (await test()) return true; return false; };
+
 async function open(options = {}, size = [1100, 760]) {
   const ctx = await context(browser, { viewport: { width: size[0], height: size[1] }, ...options });
   const page = await ctx.newPage();
@@ -41,7 +44,7 @@ const jobs = [
     const after = await heightOf(page, before.d);
     ok('pressing raises land', after > before.h + 0.01, `${before.h.toFixed(3)} -> ${after.toFixed(3)}`);
     ok('sculpting does not spin', apart(q0, await turn(page)) < 1e-6);
-    await page.mouse.move(60, 380); await page.mouse.down(); await page.mouse.move(160, 420, { steps: 8 }); await page.mouse.up();
+    await page.mouse.move(60, 260); await page.mouse.down(); await page.mouse.move(160, 300, { steps: 8 }); await page.mouse.up();
     const q1 = await turn(page); await wait(250); const q2 = await turn(page);
     ok('dragging the wall spins', apart(q0, q1) > 1e-4);
     ok('spin keeps going after release', apart(q1, q2) > 1e-6);
@@ -65,7 +68,7 @@ const jobs = [
     const before = await landUnder(page, ...mid);
     await page.keyboard.down(' '); await wait(900); await page.keyboard.up(' '); await wait(200);
     ok('space raises land', (await heightOf(page, before.d)) > before.h + 0.01);
-    await page.keyboard.press('7');
+    await page.keyboard.press('s');
     ok('number keys change tool', (await page.getAttribute('[data-tool=spin]', 'aria-checked')) === 'true');
     await page.keyboard.press('m');
     ok('m mutes', (await page.textContent('#sound-label')) === 'Sound off');
@@ -94,6 +97,9 @@ const jobs = [
     ok('two fingers spin', apart(q0, await turn(page)) > 1e-4);
     ok('two fingers zoom', (await page.evaluate(() => window.planet.zoom)) > z0 * 1.2);
     ok('two fingers barely mark the clay', Math.abs((await heightOf(page, before.d)) - before.h) < 0.004);
+    await page.evaluate(() => document.querySelector('[data-tool=animals]').scrollIntoView()); await page.tap('[data-tool=animals]'); await page.tap('#night'); await wait(1500);
+    ok('the popup fits a phone', await page.evaluate(() => { const b = document.getElementById('pen').getBoundingClientRect(); const cards = [...document.querySelectorAll('.card')].every((c) => { const r = c.getBoundingClientRect(); return r.left >= b.left && r.right <= b.right && c.scrollWidth <= c.clientWidth + 1; }); return cards && b.width > 200 && b.left >= 0 && b.right <= window.innerWidth && b.top > 0 && b.bottom <= window.innerHeight; }));
+    await page.screenshot({ path: 'shots/check-phone-pen.png' });
     ok('page does not scroll sideways', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   },
   async () => { // the other tools, undo and the sun
@@ -167,6 +173,87 @@ const jobs = [
     await page.click('#fresh'); await wait(2500);
     ok('New makes a different planet', (await h()) !== old);
     await page.screenshot({ path: 'shots/check-new.png' });
+  },
+  async () => { // asking why, and time
+    const page = await open({ reducedMotion: 'reduce' });
+    const at = await find(page, 'land'), start = await landUnder(page, ...at);
+    await page.mouse.move(...at); await page.mouse.down(); await wait(60); await page.mouse.up(); await wait(900);
+    const reason = await page.textContent('#tag p');
+    ok('a tap explains the place', (await page.isVisible('#tag')) && reason.length > 15, reason);
+    ok('a tap leaves no mark', Math.abs((await heightOf(page, start.d)) - start.h) < 0.0006 && (await page.isDisabled('#undo')));
+    await page.screenshot({ path: 'shots/check-why.png' });
+    const sum = () => page.evaluate(() => { const w = window.planet, V = w.sun.constructor; let t = 0; for (let k = 0; k < 400; k++) t += Math.abs(w.fields.heightAt(new V(Math.sin(k * 2.4) * Math.sqrt(1 - (k / 200 - 1) ** 2), k / 200 - 1, Math.cos(k * 2.4) * Math.sqrt(1 - (k / 200 - 1) ** 2)).normalize())); return t; });
+    const s0 = await sum();
+    await page.focus('[data-dial=time]'); await page.keyboard.press('End'); await wait(4000);
+    const s1 = await sum();
+    ok('time wears the land', Math.abs(s1 - s0) > 0.002, `${s0.toFixed(3)} -> ${s1.toFixed(3)}`);
+    await page.click('#undo'); await wait(2500);
+    ok('undo brings the old land back and stops time', Math.abs((await sum()) - s0) < 0.0015 && (await page.textContent('[data-dial=time] .dial-value')) === 'Still');
+  },
+  async () => { // volcano, meteor, animals
+    const page = await open({ reducedMotion: 'reduce' });
+    const sea = await find(page, 'sea'), land = await find(page, 'land');
+    const s0 = await landUnder(page, ...sea), l0 = await landUnder(page, ...land);
+    await page.click('[data-tool=volcano]'); await page.mouse.move(...sea); await page.mouse.down(); await wait(3000);
+    await page.screenshot({ path: 'shots/check-volcano.png' }); await page.mouse.up(); await wait(300);
+    ok('a volcano builds an island', (await heightOf(page, s0.d)) > s0.h + 0.04);
+    await page.click('[data-tool=meteor]'); await page.mouse.move(...land); await page.mouse.down(); await page.mouse.up();
+    ok('a meteor leaves a crater', await until(async () => (await heightOf(page, l0.d)) < l0.h - 0.02), `${l0.h.toFixed(3)} -> ${(await heightOf(page, l0.d)).toFixed(3)}`);
+    await page.screenshot({ path: 'shots/check-meteor.png' });
+    const dry = await find(page, 'land');
+    await page.click('[data-tool=animals]');
+    ok('Animals opens a popup of eight', (await page.locator('#pen .card:visible').count()) === 8);
+    await page.screenshot({ path: 'shots/check-pen.png' });
+    await page.click('[data-animal=elephant]');
+    ok('picking one closes it', !(await page.isVisible('#pen')) && (await page.textContent('[data-tool=animals] span')) === 'Elephants');
+    await page.mouse.move(...dry); await page.mouse.down(); await wait(80); await page.mouse.up(); await wait(500);
+    ok('animals can be dropped in', (await page.evaluate(() => window.planet.figures.count)) > 0);
+  },
+  async () => { // a meteor landing mid-stroke, and Before surviving a tap
+    const page = await open({ reducedMotion: 'reduce' });
+    const land = await find(page, 'land'), sea = await find(page, 'sea');
+    const l0 = await landUnder(page, ...land), s0 = await landUnder(page, ...sea);
+    await page.keyboard.press('8'); await page.mouse.move(...land); await page.mouse.down(); await page.mouse.up();
+    await page.keyboard.press('1'); await page.mouse.move(...sea); await page.mouse.down(); await wait(1100);
+    const during = await heightOf(page, s0.d); await wait(700);
+    const later = await heightOf(page, s0.d); await page.mouse.up(); await wait(1800);
+    ok('sculpting carries on after a meteor lands', later > during + 0.01, `${during.toFixed(3)} -> ${later.toFixed(3)}`);
+    ok('and the meteor still hit', (await heightOf(page, l0.d)) < l0.h - 0.02);
+    const old = () => page.evaluate((v) => { const V = window.planet.sun.constructor; return window.planet.heightBefore(new V(...v)); }, s0.d);
+    const b0 = await old();
+    await page.mouse.down(); await wait(60); await page.mouse.up(); await wait(500);
+    ok('a tap keeps the Before picture', Math.abs((await old()) - b0) < 1e-6 && (await page.isVisible('#tag')));
+  },
+  async () => { // Grog, and night
+    const page = await open();
+    const at = await find(page, 'land');
+    await page.keyboard.press('a'); await page.click('[data-animal=grog]');
+    await page.mouse.move(...at); await page.mouse.down(); await wait(60); await page.mouse.up(); await page.mouse.move(20, 300);
+    await wait(5200);
+    ok('Grog is loose and breaking things', (await page.evaluate(() => window.planet.figures.count)) === 1 && !(await page.isDisabled('#undo')));
+    await page.screenshot({ path: 'shots/check-grog.png' });
+    await page.click('#undo');
+    ok('undo sends him home', await until(() => page.evaluate(() => window.planet.figures.count === 0)));
+    await page.mouse.move(...at); await page.mouse.down(); await wait(60); await page.mouse.up();
+    await until(() => page.evaluate(() => window.planet.figures.count === 1));
+    await page.keyboard.press('8'); await page.keyboard.press(']'); await page.mouse.down(); await wait(60); await page.mouse.up();
+    ok('a meteor gets rid of Grog', await until(async () => (await page.textContent('#hint')).includes('Grog has left')) && await until(() => page.evaluate(() => window.planet.figures.count === 0)));
+    await page.mouse.move(20, 300);
+    await page.click('#night'); await wait(2600);
+    ok('the night button works both ways', (await page.textContent('#night-label')) === 'Night');
+    await page.screenshot({ path: 'shots/check-night.png' });
+    await page.keyboard.press('n');
+    ok('and back to day', (await page.textContent('#night-label')) === 'Day');
+  },
+  async () => { // enough smashing makes a ring
+    const page = await open();
+    const at = await find(page, 'land');
+    await page.click('[data-tool=smash]'); await page.click('[data-size="2"]');
+    await page.mouse.move(...at); await page.mouse.down(); await wait(2600); await page.mouse.up(); await page.mouse.move(20, 300);
+    ok('smashing earns a ring', (await page.evaluate(() => window.planet.ring)) >= 0.25);
+    await wait(5500);
+    ok('rocks settle into orbit', (await page.evaluate(() => window.planet.debris.orbiting)) > 60);
+    await page.screenshot({ path: 'shots/check-ring.png' });
   },
   async () => { // phone on its side
     const page = await open({ reducedMotion: 'reduce', hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, [852, 393]);

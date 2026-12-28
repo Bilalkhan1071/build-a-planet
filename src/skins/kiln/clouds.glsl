@@ -27,7 +27,7 @@ void main() {
   float fineStep = 0.33 / float(uCloudSteps);
   float stride = fineStep * 1.7;
   float stepLen = fineStep;
-  float x = near + fineStep * hash12(gl_FragCoord.xy);
+  float x = near + fineStep * dither(gl_FragCoord.xy);
   vec3 sum = vec3(0.0);
   float left = 1.0;
   bool inside = false;
@@ -59,7 +59,9 @@ void main() {
           float day = smoothstep(-0.22, 0.32, dot(d, uLight));
           vec3 lit = mix(vec3(0.42, 0.50, 0.50), vec3(1.16, 1.10, 0.99), shade * (0.45 + 0.55 * smoothstep(LO, HI - 0.05, r)));
           lit = mix(vec3(0.19, 0.235, 0.23), lit, day);
-          lit = mix(lit, vec3(0.13, 0.115, 0.105) * (0.6 + 0.9 * shade) + vec3(0.35, 0.09, 0.01) * smoke * (1.0 - smoothstep(LO, LO + 0.05, r)), smoke * 0.85);
+          lit *= mix(vec3(1.0), vec3(0.15, 0.21, 0.33), uNight);
+          lit = mix(lit, vec3(0.13, 0.115, 0.105) * (1.0 - 0.6 * uNight) * (0.6 + 0.9 * shade) + vec3(0.35, 0.09, 0.01) * smoke * (1.0 - smoothstep(LO, LO + 0.05, r)), smoke * 0.85);
+          for (int k = 0; k < 3; k++) { vec3 b = d - uBolts[k].xyz; lit += vec3(1.5, 1.7, 2.1) * uBolts[k].w * exp(-dot(b, b) * 90.0); }
           float a = 1.0 - exp(-den * stepLen * mix(34.0, 62.0, day));
           sum += lit * a * left;
           left *= 1.0 - a;

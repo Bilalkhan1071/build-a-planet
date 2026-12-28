@@ -19,6 +19,9 @@ export class Hands {
   readonly spin = new THREE.Vector3();
   onSpin: () => void = () => undefined;
   onTouch: () => void = () => undefined;
+  /** A quick touch that did not move. */
+  onTap: (x: number, y: number) => void = () => undefined;
+  private began: (Finger & { time: number }) | null = null;
   private level: THREE.Quaternion | null = null;
   private readonly fingers = new Map<number, Finger>();
   private grabbed: THREE.Vector3 | null = null;
@@ -41,6 +44,7 @@ export class Hands {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key.startsWith('Arrow') || e.key === ' ') { e.preventDefault(); this.keys.add(e.key); this.onTouch(); }
       if (e.key === '+' || e.key === '=') this.zoomBy(1.15);
+      if (e.key === 'Enter' && !e.repeat) { const c = this.center(); this.onTap(c.x, c.y); }
       if (e.key === '-') this.zoomBy(1 / 1.15);
     });
     el.addEventListener('keyup', (e) => { this.keys.delete(e.key); });
@@ -54,6 +58,9 @@ export class Hands {
 
   /** Glide back to an upright, normal-sized view. */
   settle(upright: THREE.Quaternion): void { this.level = upright.clone(); this.spin.set(0, 0, 0); this.targetZoom = 1; }
+
+  /** Step back far enough to see a ring. */
+  stepBack(): void { this.targetZoom = Math.min(this.targetZoom, 0.7); }
 
   private zoomBy(f: number): void { this.targetZoom = Math.min(3, Math.max(0.6, this.targetZoom * f)); }
 
@@ -83,6 +90,7 @@ export class Hands {
     this.el.focus({ preventScroll: true });
     this.el.setPointerCapture(e.pointerId);
     const at = { x: e.clientX, y: e.clientY };
+    this.began = this.fingers.size === 0 && e.button === 0 ? { ...at, time: e.timeStamp } : null;
     this.fingers.set(e.pointerId, at);
     const sculpt = this.fingers.size === 1 && this.tool !== 'spin' && e.button === 0 && !e.shiftKey && this.world.pick(at.x, at.y);
     if (sculpt) { this.press = at; this.hover = null; } else this.startSpin(e.timeStamp);
@@ -111,9 +119,12 @@ export class Hands {
 
   private readonly up = (e: PointerEvent): void => {
     if (!this.fingers.delete(e.pointerId)) return;
+    const b = this.began;
     if (this.fingers.size === 0) {
       if (this.spinning && e.timeStamp - this.lastMove > 90) this.spin.set(0, 0, 0); // held still, then let go
       this.spinning = false; this.press = null; this.grabbed = null;
+      this.began = null;
+      if (b && e.type === 'pointerup' && e.timeStamp - b.time < 210 && Math.hypot(e.clientX - b.x, e.clientY - b.y) < 7) this.onTap(e.clientX, e.clientY);
     } else if (this.spinning) this.startSpin(e.timeStamp); // a finger lifted: keep spinning, never start sculpting
   };
 

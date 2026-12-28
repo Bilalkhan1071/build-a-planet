@@ -1,5 +1,6 @@
 import type { Vector3 } from 'three';
 import { biomeAt } from '../sim/life';
+import { compass } from '../sim/why';
 
 export const VIEWS = ['planet', 'warmth', 'wind', 'rain', 'lands'] as const;
 export type View = (typeof VIEWS)[number];
@@ -27,11 +28,7 @@ export function describe(view: View, s: Spot, here: Vector3): string {
   if (view === 'wind') {
     const speed = s.wind.length();
     if (speed < 0.12) return 'Hardly a breath';
-    // East is the way the planet turns; north is towards its top.
-    const flat = Math.hypot(here.x, here.z) || 1;
-    const east = (s.wind.x * here.z - s.wind.z * here.x) / flat, north = s.wind.y / flat;
-    const names = ['east', 'northeast', 'north', 'northwest', 'west', 'southwest', 'south', 'southeast'];
-    const to = names[(Math.round(Math.atan2(north, east) / (Math.PI / 4)) + 8) % 8]!;
+    const to = compass(here.x, here.z, s.wind.x, s.wind.y, s.wind.z);
     return `${speed > 0.6 ? 'Strong' : speed > 0.3 ? 'Steady' : 'Light'}, blowing ${to}`;
   }
   if (s.height < 0) return s.temp < -10 ? 'Frozen sea' : 'Sea';

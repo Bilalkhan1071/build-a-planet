@@ -13,6 +13,10 @@ export interface Skin {
   clouds: string;
   backdrop: string;
   crumbs: string;
+  /** Animals and rocks. */
+  solid: string;
+  ring: string;
+  aurora: string;
   /** Direction towards the main light, in room space. */
   light: Vector3;
 }

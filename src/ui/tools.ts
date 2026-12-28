@@ -1,8 +1,10 @@
 import type { Spray } from '../render/crumbs';
 import type { Tool as SimTool } from '../sim/planet';
 
-export type Tool = SimTool | 'spin';
-export const TOOLS: Tool[] = ['raise', 'carve', 'smooth', 'water', 'heat', 'cool', 'spin'];
+export type Tool = SimTool | 'animals' | 'spin';
+/** In shelf order. The first nine answer to the number keys. */
+export const TOOLS: Tool[] = ['raise', 'carve', 'smooth', 'water', 'heat', 'cool', 'volcano', 'meteor', 'smash', 'animals', 'spin'];
+export type BrushTool = SimTool | 'animals';
 
 interface Feel {
   /** Brush outline color, linear light. */
@@ -16,7 +18,12 @@ interface Feel {
 
 const CLAY: Spray['colors'] = [[0.2, 0.062, 0.034], [0.36, 0.12, 0.06], [0.52, 0.18, 0.09]];
 
-export const FEEL: Record<SimTool, Feel> = {
+export const FEEL: Record<BrushTool, Feel> = {
+  volcano: { tint: [1, 0.3, 0.04], tone: 95, edge: 1.4, level: 0.75, notes: { pitch: 120, rate: 5 },
+    spray: { colors: [[1, 0.2, 0.02], [1, 0.5, 0.08], [0.12, 0.05, 0.04]], glow: 0.9, rate: 85, size: 0.013, up: 0.5, gravity: 0.95, from: 0 } },
+  meteor: { tint: [1, 0.45, 0.1], tone: 0, edge: 1, level: 0, spray: null },
+  smash: { tint: [0.05, 0.035, 0.03], tone: 0, edge: 1, level: 0, spray: null },
+  animals: { tint: [0.93, 0.9, 0.8], tone: 0, edge: 1, level: 0, spray: null },
   raise: { tint: [0.93, 0.9, 0.8], tone: 230, edge: 2.4, level: 0.34,
     spray: { colors: CLAY, glow: 0, rate: 46, size: 0.012, up: 0.27, gravity: 0.95, from: 0 } },
   carve: { tint: [0.05, 0.035, 0.03], tone: 620, edge: 1.3, level: 0.3,

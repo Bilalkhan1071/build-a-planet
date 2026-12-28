@@ -1,6 +1,8 @@
-# Publishes the site. Runs only when started by hand from the Actions tab.
+# Publishes the site after every push to main. Can also be started by hand.
 name: Publish to GitHub Pages
-on: workflow_dispatch
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
 permissions:
   contents: read
   pages: write

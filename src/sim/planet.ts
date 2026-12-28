@@ -1,5 +1,7 @@
-import { clamp, mix, smoothstep } from './dmath';
+import { HALF_PI, clamp, mix, smoothstep } from './dmath';
 import { FACES, Grid, TILE, TILE_CELLS } from './grid';
+import { Animals } from './animals';
+import { Rivers, type Land } from './rivers';
 import { addWater, type Water } from './water';
 import { createNoise, fbm, ridged, type Noise3 } from './noise';
 import { Climate, DEFAULTS, type Globals } from './climate';
@@ -10,7 +12,7 @@ export const GRID_N = 256;
 export const MAX_HEIGHT = 0.21;
 export const MIN_HEIGHT = -0.1;
 
-export type Tool = 'raise' | 'carve' | 'smooth' | 'water' | 'heat' | 'cool';
+export type Tool = 'raise' | 'carve' | 'smooth' | 'water' | 'heat' | 'cool' | 'volcano' | 'meteor' | 'smash';
 
 /** One press of a tool. */
 export interface Dab {
@@ -23,10 +25,17 @@ export interface Dab {
 }
 
 /** Everything done between putting a finger down and lifting it. The unit of undo. */
-export interface Stroke { tool: Tool | 'dials'; dabs: Dab[]; globals?: Globals }
+export interface Stroke { tool: Tool | 'dials' | 'time'; dabs: Dab[]; globals?: Globals }
+
+/** Inside a 'time' stroke, a dab with no size stands for one age passing. The rest are Grog's smashes. */
+const AGE: Dab = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0, radius: 0, strength: 0, print: false };
 
 interface Memory { stroke: Stroke; tiles: Map<number, Float32Array>; globals: Globals | null }
+/** Cosmetic state at the start of a stroke, needed only if it turns out to be a tap. */
+interface Glance { lava: Map<number, Float32Array>; vents: { cell: number; left: number }[] }
 const UNDO_LIMIT = 80;
+/** Also bounded by memory: 4 KB a tile, so about 60 MB. */
+const UNDO_TILES = 15000;
 
 /**
  * Authoritative planet state. Heights are in planet radii, with sea level at 0.
@@ -54,6 +63,16 @@ export class Planet {
   readonly print: Float32Array;
   /** Tiles still settling. */
   readonly active: Uint8Array;
+  /** River size as shown, and as last worked out. */
+  readonly river: Float32Array;
+  readonly riverGoal: Float32Array;
+  /** Molten rock, 1 = fresh. */
+  readonly lava: Float32Array;
+  readonly rivers: Rivers;
+  readonly animals: Animals;
+  totalRunoff = 1;
+  /** Places still smoking, and for how many more seconds. */
+  readonly vents: { cell: number; left: number }[] = [];
   readonly climate = new Climate();
   readonly fire: Fire;
   globals: Globals = { ...DEFAULTS };
@@ -75,6 +94,7 @@ export class Planet {
   /** Strokes too old to undo, kept because they are still part of the planet. */
   private readonly kept: Stroke[] = [];
   private open: Memory | null = null;
+  private glance: Glance = { lava: new Map(), vents: [] };
   private readonly basin: Water;
 
   constructor(readonly seed: number, n = GRID_N) {
@@ -82,10 +102,11 @@ export class Planet {
     const make = () => new Float32Array(g.cells);
     this.height = make(); this.rough = make(); this.green = make(); this.ice = make();
     this.water = make(); this.damp = make(); this.warm = make(); this.glow = make();
+    this.river = make(); this.riverGoal = make(); this.lava = make(); this.rivers = new Rivers(g.cells);
     this.bulge = make(); this.wet = make(); this.printU = make(); this.printV = make(); this.print = make();
     this.active = new Uint8Array(g.tiles);
     this.noise = createNoise(seed);
-    this.basin = { grid: g, height: this.height, water: this.water, sea: 0, touch: (cell) => { this.remember(Math.floor(cell / TILE_CELLS)); }, seen: new Uint32Array(g.cells), stamp: 0 };
+    this.basin = { grid: g, height: this.height, water: this.water, sea: 0, touch: (cell) => { this.remember(Math.floor(cell / TILE_CELLS)); }, trace: (c) => { this.river[c] = Math.max(this.river[c]!, 0.5); this.wake(Math.floor(c / TILE_CELLS)); }, seen: new Uint32Array(g.cells), stamp: 0 };
     this.since = new Float64Array(g.tiles);
     this.blendAt = new Int32Array(g.cells * 3);
     this.blend = new Float32Array(g.cells * 2);
@@ -98,6 +119,11 @@ export class Planet {
       windAt: (c, out) => { const w = this.climate.wind, o = this.blendAt[c * 3]! * 3; out[0] = w[o]!; out[1] = w[o + 1]!; out[2] = w[o + 2]!; },
       touch: (c) => { this.wake(Math.floor(c / TILE_CELLS)); },
     });
+    this.animals = new Animals({
+      grid: g, green: this.green, flame: this.fire.flame, river: this.river, water: this.water, ice: this.ice, lava: this.lava,
+      above: (c) => this.above(c), tempOf: (c) => this.tempOf(c),
+      eat: (c, bite) => { this.green[c] = Math.max(0, this.green[c]! - bite); this.wake(Math.floor(c / TILE_CELLS)); },
+    }, seed);
     this.generate();
   }
 
@@ -124,6 +150,7 @@ export class Planet {
       this.rough[i] = fbm(noise, x * 7 + 60, y * 7, z * 7, 3);
     }
     this.solveClimate();
+    this.river.set(this.riverGoal);
     for (let i = 0; i < grid.cells; i++) { this.green[i] = this.targetGreen(i); this.ice[i] = this.targetIce(i); }
     this.active.fill(0);
   }
@@ -175,7 +202,7 @@ export class Planet {
       if (!this.stale) return false;
       this.stale = false;
       this.gatherClimate();
-      this.solving = this.climate.solve({ ...this.globals });
+      this.solving = this.workOut();
     }
     while (!enough()) {
       if (!this.solving.next().done) continue;
@@ -184,6 +211,70 @@ export class Planet {
       return true;
     }
     return false;
+  }
+
+  private get land(): Land {
+    return { grid: this.grid, height: this.height, water: this.water, sea: this.globals.sea,
+      runoff: (c) => { const r = this.rainOf(c); return r * r * smoothstep(-9, 1, this.tempOf(c)); } };
+  }
+
+  /** Climate first, then the rivers its rain makes. */
+  private *workOut(): Generator<undefined, void> {
+    yield* this.climate.solve({ ...this.globals });
+    yield* this.rivers.solve(this.land);
+    const { rivers, riverGoal, grid } = this, nb = grid.neighbors, next = new Float32Array(grid.cells);
+    let sum = 0;
+    for (let i = 0; i < rivers.count; i++) {
+      const c = rivers.order[i]!;
+      if (rivers.to[c]! >= 0 && this.above(rivers.to[c]!) < 0) sum += rivers.flow[c]!;
+      if (this.water[c]! > 0) continue;
+      const size = Rivers.size(rivers.flow[c]!);
+      next[c] = Math.max(next[c]!, size);
+      if (size > 0.55) for (let k = 0; k < 4; k++) { const o = nb[c * 4 + k]!; if (this.above(o) > 0) next[o] = Math.max(next[o]!, (size - 0.45) * 1.1); } // big rivers are wide
+    }
+    this.totalRunoff = Math.max(1, sum);
+    yield;
+    for (let t = 0; t < grid.tiles; t++) {
+      let moved = false;
+      for (let i = t * TILE_CELLS; i < (t + 1) * TILE_CELLS; i++) if (Math.abs(next[i]! - riverGoal[i]!) > 0.03) { moved = true; break; }
+      if (moved) this.wake(t);
+    }
+    riverGoal.set(next);
+  }
+
+  /** River water within a step of this cell. */
+  riverNear(i: number): number {
+    const nb = this.grid.neighbors, g = this.riverGoal;
+    return Math.max(g[i]!, g[nb[i * 4]!]!, g[nb[i * 4 + 1]!]!, g[nb[i * 4 + 2]!]!, g[nb[i * 4 + 3]!]!);
+  }
+
+  /** True while someone's stroke is in progress. Time politely waits. */
+  get busy(): boolean { return this.open !== null && this.open.stroke.tool !== 'time'; }
+
+  /**
+   * Let an age of wind and water pass. Uses the finished climate and rivers, so
+   * the same number of ages always wears a planet the same way.
+   */
+  age(): void {
+    if (this.climatePending) this.solveClimate();
+    if (this.open?.stroke.tool !== 'time') this.begin('time');
+    this.open!.stroke.dabs.push(AGE);
+    const lakes: number[] = [];
+    this.rivers.wear(this.land, (c, dh) => {
+      this.remember(Math.floor(c / TILE_CELLS));
+      this.height[c] = clamp(this.height[c]! + dh, MIN_HEIGHT, MAX_HEIGHT);
+      if (this.nearWater(c)) lakes.push(c);
+    });
+    if (lakes.length) this.relevel(lakes, 1);
+  }
+
+  /** Grog hits the ground. Shares the quiet background stroke with time, so one undo mends it all. */
+  stomp(x: number, y: number, z: number): Dab {
+    if (this.open?.stroke.tool !== 'time') this.begin('time');
+    const dab: Dab = { x, y, z, tx: 0, ty: 0, tz: 0, radius: 0.052, strength: 1, print: false };
+    this.open!.stroke.dabs.push(dab);
+    this.chip(dab, this.open!.stroke.dabs.length);
+    return dab;
   }
 
   solveClimate(): void { do this.thinkClimate(() => false); while (this.climatePending); }
@@ -206,7 +297,7 @@ export class Planet {
 
   private targetGreen(i: number): number {
     if (this.water[i]! > 0 || this.above(i) <= 0.0015) return 0;
-    return greenTarget(this.tempOf(i) + this.rough[i]! * 5, this.rainOf(i) + this.rough[i]! * 0.12) * (1 - this.fire.ash[i]!);
+    return greenTarget(this.tempOf(i) + this.rough[i]! * 5, this.rainOf(i) + this.rough[i]! * 0.12 + this.riverNear(i) * 0.24) * (1 - this.fire.ash[i]!) * (1 - Math.min(1, this.lava[i]! * 2));
   }
 
   private targetIce(i: number): number { return iceTarget(this.tempOf(i), this.rough[i]!); }
@@ -226,6 +317,7 @@ export class Planet {
     this.stale = true;
     if (!this.open || this.open.tiles.has(tile)) return;
     this.open.tiles.set(tile, this.copyTile(tile));
+    this.glance.lava.set(tile, this.lava.slice(tile * TILE_CELLS, (tile + 1) * TILE_CELLS));
   }
 
   private copyTile(tile: number): Float32Array {
@@ -234,16 +326,24 @@ export class Planet {
     return out;
   }
 
+  /** Rock thrown into orbit so far. Around 0.25 a ring starts to show; 1 is a full one. */
+  get ring(): number {
+    let sum = 0;
+    for (const s of this.strokes) if (s.tool === 'meteor' || s.tool === 'smash') for (const d of s.dabs) sum += (d.radius / 0.105) ** 2 * (s.tool === 'meteor' ? 0.09 : 0.045);
+    return Math.min(1.2, sum);
+  }
+
   private get truth(): Float32Array[] { return [this.height, this.water, this.damp, this.warm]; }
 
-  get canUndo(): boolean { return this.done.length > 0; }
+  get canUndo(): boolean { return this.done.length > 0 || this.open !== null; }
   get canRedo(): boolean { return this.undone.length > 0; }
   /** Every stroke still standing, in order. With the seed, this is the whole planet. */
   get strokes(): Stroke[] { return [...this.kept, ...this.done.map((m) => m.stroke)]; }
 
-  begin(tool: Tool | 'dials'): void {
+  begin(tool: Tool | 'dials' | 'time'): void {
     this.end();
     this.open = { stroke: { tool, dabs: [] }, tiles: new Map(), globals: null };
+    this.glance = { lava: new Map(), vents: this.vents.map((v) => ({ ...v })) };
   }
 
   /** Turn the dials. Counts as part of the current stroke, so one drag is one undo. */
@@ -266,10 +366,22 @@ export class Planet {
   end(): void {
     if (this.open && (this.open.tiles.size || this.open.globals)) {
       this.done.push(this.open);
-      if (this.done.length > UNDO_LIMIT) this.kept.push(this.done.shift()!.stroke);
+      let tiles = this.done.reduce((n, m) => n + m.tiles.size, 0);
+      while (this.done.length > 1 && (this.done.length > UNDO_LIMIT || tiles > UNDO_TILES)) { const old = this.done.shift()!; tiles -= old.tiles.size; this.kept.push(old.stroke); }
       this.undone = [];
     }
     this.open = null;
+  }
+
+  /** Drop the stroke in progress as if it never happened, keeping redo intact. Used when a press turns out to be a tap. */
+  cancel(): void {
+    const m = this.open;
+    if (!m) return;
+    this.open = null;
+    this.restore(m);
+    // Fires, lava and smoke that were already there carry on.
+    for (const [tile, lava] of this.glance.lava) this.lava.set(lava, tile * TILE_CELLS);
+    this.vents.splice(0, this.vents.length, ...this.glance.vents);
   }
 
   undo(): boolean { this.end(); return this.swap(this.done, this.undone); }
@@ -278,8 +390,17 @@ export class Planet {
   private swap(from: Memory[], to: Memory[]): boolean {
     const m = from.pop();
     if (!m) return false;
-    const { height, water, bulge } = this;
     this.fire.clear();
+    this.restore(m);
+    for (const tile of m.tiles.keys()) this.lava.fill(0, tile * TILE_CELLS, (tile + 1) * TILE_CELLS);
+    for (let v = this.vents.length - 1; v >= 0; v--) if (m.tiles.has(Math.floor(this.vents[v]!.cell / TILE_CELLS))) this.vents.splice(v, 1);
+    to.push(m);
+    return true;
+  }
+
+  /** Trade places with a remembered state. */
+  private restore(m: Memory): void {
+    const { height, water, bulge } = this;
     this.stale = true;
     if (m.globals) { const now = { ...this.globals }; this.useGlobals(m.globals); m.globals = now; }
     for (const [tile, saved] of m.tiles) {
@@ -296,13 +417,11 @@ export class Planet {
       m.tiles.set(tile, now);
       this.wake(tile);
     }
-    to.push(m);
-    return true;
   }
 
   /** Replay strokes from a log. */
   replay(strokes: Stroke[]): void {
-    for (const s of strokes) { this.begin(s.tool); if (s.globals) this.setGlobals(s.globals); for (const d of s.dabs) this.apply(d); this.end(); }
+    for (const s of strokes) { this.begin(s.tool); if (s.globals) this.setGlobals(s.globals); for (const d of s.dabs) { if (s.tool !== 'time') this.apply(d); else if (d.radius === 0) this.age(); else this.stomp(d.x, d.y, d.z); } this.end(); }
   }
 
   /** Use the current stroke's tool once. */
@@ -312,7 +431,10 @@ export class Planet {
     dabs.push(dab);
     if (tool === 'smooth') this.smooth(dab);
     else if (tool === 'raise' || tool === 'carve') this.shape(dab, tool === 'raise');
-    else if (tool !== 'dials') this.weather(dab, tool);
+    else if (tool === 'volcano') this.erupt(dab, dabs.length);
+    else if (tool === 'meteor') this.strike(dab);
+    else if (tool === 'smash') this.chip(dab, dabs.length);
+    else if (tool !== 'dials' && tool !== 'time') this.weather(dab, tool);
   }
 
   /** Calls fn(cell, falloff) for each cell in the brush. Falloff is 1 in the middle and 0 at the rim. */
@@ -417,6 +539,96 @@ export class Planet {
     if (lake.length) this.relevel(lake, 1);
   }
 
+  /** Repeatable pick from 0 to 1. */
+  private pick(a: number, b: number): number {
+    let h = Math.imul(a + 0x9e37, 0x85ebca6b) ^ Math.imul(b + this.seed, 0xc2b2ae35);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+  }
+
+  /** Grow a cone with a crater on top, and send lava down its sides. */
+  private erupt(dab: Dab, turn: number): void {
+    const lake: number[] = [], wide = { ...dab, radius: dab.radius * 1.25 };
+    this.brush(wide, (i, fall) => {
+      const d = 1 - Math.sqrt(fall); // 0 in the middle, 1 at the rim (squared distance)
+      const x = Math.sqrt(d), cone = Math.max(0, 1 - x), mouth = x < 0.13 ? 0.35 : 1;
+      const h = this.height[i]!, up = this.above(i);
+      // Steep sides, a set height for its width, and warm ground all over.
+      const peak = (dab.radius * 1.15 + 0.055) * cone * mouth, room = up < 0 ? 1.6 : clamp((peak - up) / (dab.radius * 0.5), 0, 1);
+      const dh = dab.strength * 1.9 * Math.min(1, cone * 1.5) * mouth * room * (1 - clamp(h / MAX_HEIGHT, 0, 1));
+      this.warm[i] = Math.max(this.warm[i]!, Math.min(0.42, this.warm[i]! + 0.012 * Math.min(1, cone * 2)));
+      this.height[i] = h + dh;
+      this.wet[i] = Math.max(0, this.wet[i]! - 0.05);
+      this.green[i] = this.green[i]! * (1 - cone * 0.1);
+      this.ice[i] = this.ice[i]! * (1 - cone * 0.12);
+      if (cone > 0.1) this.fire.ash[i] = Math.min(1, this.fire.ash[i]! + 0.06); // cinders
+      if (x < 0.15) { this.lava[i] = 1; this.fire.douse(i); }
+      if (this.nearWater(i)) lake.push(i);
+    });
+    const { grid } = this, nb = grid.neighbors;
+    for (let s = 0; s < 2; s++) {
+      let at = grid.cellAt(dab.x, dab.y, dab.z), left = 0.011;
+      // Climb out of the crater in a direction that drifts slowly, so flows form tongues.
+      const way = Math.floor(this.pick(Math.floor(turn / 26), s) * 4), hops = Math.round(dab.radius * 0.24 / (HALF_PI / grid.n));
+      for (let k = 0; k < hops; k++) at = nb[at * 4 + way]!;
+      for (let k = 0; k < 150 && left > 0; k++) {
+        this.remember(Math.floor(at / TILE_CELLS));
+        const under = this.above(at) < 0, add = Math.min(left, under ? 0.0016 : 0.00035);
+        this.height[at] = Math.min(MAX_HEIGHT, this.height[at]! + add);
+        left -= add;
+        this.lava[at] = 1;
+        for (let e = 0; e < 4; e++) { const o = nb[at * 4 + e]!; this.remember(Math.floor(o / TILE_CELLS)); this.lava[o] = Math.max(this.lava[o]!, 0.75); this.fire.light(o); }
+        if (this.nearWater(at)) lake.push(at);
+        let best = at, low = this.height[at]!;
+        for (let e = 0; e < 4; e++) { const o = nb[at * 4 + e]!, h = this.height[o]! + this.pick(o, turn * 151 + k) * 0.0022; if (h < low) { low = h; best = o; } }
+        if (best === at) { this.height[at] = Math.min(MAX_HEIGHT, this.height[at]! + Math.min(left, 0.002)); break; }
+        at = best;
+      }
+    }
+    this.smoke(grid.cellAt(dab.x, dab.y, dab.z), 14);
+    if (lake.length) this.relevel(lake, 0.99);
+  }
+
+  private smoke(cell: number, seconds: number): void {
+    const old = this.vents.find((v) => v.cell === cell || this.climateCell(v.cell) === this.climateCell(cell));
+    if (old) old.left = Math.max(old.left, seconds); else if (this.vents.length < 24) this.vents.push({ cell, left: seconds });
+  }
+
+  /** A crater: a bowl, a raised rim, and a lot of heat. */
+  private strike(dab: Dab): void {
+    const lake: number[] = [], deep = dab.radius * 0.55, wide = { ...dab, radius: dab.radius * 1.75 };
+    this.brush(wide, (i, fall) => {
+      const x = Math.sqrt(1 - Math.sqrt(fall)) * 1.75 + this.rough[i]! * 0.12;
+      const bowl = x < 0.8 ? -(1 - (x / 0.8) * (x / 0.8)) : 0, rim = 0.34 * smoothstep(0.55, 0.85, x) * (1 - smoothstep(0.9, 1.6, x));
+      this.height[i] = clamp(this.height[i]! + deep * (bowl + rim), MIN_HEIGHT, MAX_HEIGHT);
+      this.lava[i] = Math.max(this.lava[i]!, 1 - smoothstep(0.3, 0.75, x));
+      this.glow[i] = Math.max(this.glow[i]!, 1 - smoothstep(0.6, 1.2, x));
+      this.warm[i] = Math.min(0.8, this.warm[i]! + 0.16 * (1 - smoothstep(0.2, 1, x)));
+      this.fire.ash[i] = Math.max(this.fire.ash[i]!, 1 - smoothstep(0.9, 1.5, x));
+      if (x > 0.9) this.fire.light(i); else this.green[i] = 0;
+      this.ice[i] = this.ice[i]! * smoothstep(0.8, 1.6, x);
+      if (this.nearWater(i)) lake.push(i);
+    });
+    this.smoke(this.grid.cellAt(dab.x, dab.y, dab.z), 9);
+    if (lake.length) this.relevel(lake, 0.8);
+  }
+
+  /** Knock a rough-edged chunk out of the crust. */
+  private chip(dab: Dab, turn: number): void {
+    const { dir } = this.grid, lake: number[] = [];
+    this.brush(dab, (i, fall) => {
+      const n = this.noise(dir[i * 3]! * 19 + turn * 3.7, dir[i * 3 + 1]! * 19, dir[i * 3 + 2]! * 19);
+      if (fall + n * 0.35 < 0.24) return;
+      const cut = dab.radius * (0.13 + 0.1 * n + 0.07 * fall);
+      this.height[i] = clamp(this.height[i]! - cut, MIN_HEIGHT, MAX_HEIGHT);
+      this.wet[i] = 0; this.print[i] = 0;
+      this.green[i] = this.green[i]! * 0.15; this.ice[i] = this.ice[i]! * 0.2;
+      this.glow[i] = Math.max(this.glow[i]!, 0.42 * fall);
+      if (this.nearWater(i)) lake.push(i);
+    });
+    if (lake.length) this.relevel(lake, 0.9);
+  }
+
   private weather(dab: Dab, tool: 'water' | 'heat' | 'cool'): void {
     const lake: number[] = [];
     const push = dab.strength * 6.5;
@@ -454,6 +666,7 @@ export class Planet {
   settle(step: number, most = Infinity): number[] {
     const changed: number[] = [];
     this.clock += step;
+    for (let v = this.vents.length - 1; v >= 0; v--) if ((this.vents[v]!.left -= step) <= 0) this.vents.splice(v, 1);
     for (let k = 0; k < this.grid.tiles && changed.length < most; k++) {
       const tile = this.cursor;
       this.cursor = (tile + 1) % this.grid.tiles;
@@ -471,6 +684,11 @@ export class Planet {
         this.wet[i] = w;
         const e = Math.max(0, this.glow[i]! - dt * 0.22);
         this.glow[i] = e;
+        // Lava cools slowly on land and at once in the sea.
+        const l = Math.max(0, this.lava[i]! - dt * (this.above(i) < 0 ? 0.6 : 0.085));
+        this.lava[i] = l;
+        const rv = this.river[i]!, rg = this.riverGoal[i]!, r2 = Math.abs(rg - rv) < 0.01 ? rg : rv + (rg - rv) * Math.min(1, dt * 2.4);
+        this.river[i] = r2;
         const dry = 1 - smoothstep(0.1, 0.65, w);
 
         // Ash fades and feeds what grows next.
@@ -492,19 +710,19 @@ export class Planet {
         const p = Math.max(0, this.print[i]! - dt * (0.012 + 0.05 * this.rainOf(i) + 0.06 * g2));
         this.print[i] = p;
 
-        if (Math.abs(b) >= 1e-5 || w > 0 || e > 0 || a > 0 || p > 0 || g2 !== tg || frozen !== ti) busy = true;
+        if (Math.abs(b) >= 1e-5 || w > 0 || e > 0 || a > 0 || l > 0 || r2 !== rg || p > 0 || g2 !== tg || frozen !== ti) busy = true;
       }
       if (!busy) this.active[tile] = 0;
     }
     return changed;
   }
 
-  /** RGBA layers for the renderer: [surface height, green, ice, wet], [printU, printV, print, ash], [water, warm, glow, flame]. */
-  writeTile(tile: number, surface: Float32Array, touch: Float32Array, matter: Float32Array, offset: number): void {
+  /** RGBA layers for the renderer: [surface height, green, ice, wet], [printU, printV, print, ash], [water, warm, glow, flame], [river, lava, -, -]. */
+  writeTile(tile: number, surface: Float32Array, touch: Float32Array, matter: Float32Array, flow: Float32Array, offset: number): void {
     const start = tile * TILE_CELLS;
     for (let k = 0; k < TILE_CELLS; k++) {
       const i = start + k, o = offset + k * 4;
-      surface[o] = this.height[i]! + this.water[i]! + this.bulge[i]!;
+      surface[o] = this.height[i]! + this.water[i]! + this.bulge[i]! - this.river[i]! * 0.0022 + (this.above(i) > 0 ? this.ice[i]! * 0.004 : 0);
       surface[o + 1] = this.green[i]!;
       surface[o + 2] = this.ice[i]!;
       surface[o + 3] = this.wet[i]!;
@@ -513,6 +731,8 @@ export class Planet {
       touch[o + 2] = this.print[i]!;
       touch[o + 3] = this.fire.ash[i]!;
       matter[o + 3] = this.fire.flame[i]!;
+      flow[o] = this.river[i]!;
+      flow[o + 1] = this.lava[i]!;
       matter[o] = this.water[i]!;
       matter[o + 1] = this.warm[i]!;
       matter[o + 2] = this.glow[i]!;
